@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { CATEGORY_DICTIONARY, CategoryDef } from '../../modules/sales/category-rules';
 import {
   PermissionKey,
+  ROLE_DEFAULT_PERMISSIONS,
   UserRole,
   filterAccessibleStores,
   isValidUserRole,
@@ -220,6 +221,29 @@ export class MetaStore {
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    }
+
+    const verRow = this.db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+    const schemaVer = Number(verRow?.user_version ?? 0);
+    if (schemaVer < 1) {
+      const staffRows = this.db
+        .prepare(`SELECT id, permissions_json FROM users WHERE role = 'staff'`)
+        .all() as Array<{ id: number; permissions_json: string }>;
+      const updStmt = this.db.prepare(`UPDATE users SET permissions_json = ?, updated_at = ? WHERE id = ?`);
+      const now = new Date().toISOString();
+      for (const sr of staffRows) {
+        let perms: PermissionKey[] = [];
+        try {
+          perms = normalizePermissions(JSON.parse(sr.permissions_json), 'staff');
+        } catch {
+          perms = [...ROLE_DEFAULT_PERMISSIONS.staff];
+        }
+        if (!perms.includes('inventory')) {
+          perms = normalizePermissions([...perms, 'inventory'], 'staff');
+          updStmt.run(JSON.stringify(perms), now, sr.id);
+        }
+      }
+      this.db.exec('PRAGMA user_version = 1;');
     }
   }
 

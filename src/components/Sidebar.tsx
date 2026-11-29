@@ -12,13 +12,20 @@ import {
   KeyRound,
   LogOut,
   Store,
+  Wallet,
+  ArrowDownCircle,
+  ArrowUpCircle,
+  PieChart,
+  LayoutGrid,
 } from 'lucide-react';
 import { useIms } from '../context/ImsContext';
+import type { ManagerModuleDomain } from './ims/ModuleSelectScreen';
 
 export type AppActiveView = 'orders' | 'items' | 'scan' | 'report';
-export type AppWorkspaceTab = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'settings';
+export type AppWorkspaceTab = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'finance' | 'settings';
+export type AppFinanceTab = 'income' | 'expense' | 'summary';
 
-type NavGroupKey = 'receiving' | 'ims' | 'settings' | null;
+type NavGroupKey = 'receiving' | 'finance' | 'settings' | null;
 
 interface BottomNavProps {
   currentBatchTitle?: string;
@@ -28,9 +35,13 @@ interface BottomNavProps {
   setWorkspace: (workspace: AppWorkspaceTab) => void;
   activeView: AppActiveView;
   setActiveView: (view: AppActiveView) => void;
+  financeView?: AppFinanceTab;
+  setFinanceView?: (view: AppFinanceTab) => void;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
   onOpenStoreSwitch?: () => void;
+  moduleDomain?: ManagerModuleDomain;
+  onBackToModuleSelect?: () => void;
 }
 
 export const BottomNav: React.FC<BottomNavProps> = ({
@@ -39,30 +50,39 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   setWorkspace,
   activeView,
   setActiveView,
+  financeView = 'income',
+  setFinanceView,
   onOpenStoreSwitch,
+  moduleDomain,
+  onBackToModuleSelect,
 }) => {
-  const { t, hasPerm, user, currentStore, selectStore, logout } = useIms();
+  const { lang, t, hasPerm, user, currentStore, selectStore, logout } = useIms();
   const [openGroup, setOpenGroup] = useState<NavGroupKey>(null);
   const navRef = useRef<HTMLElement>(null);
 
-  const canReceiving = hasPerm('receiving');
-  const canInventory = hasPerm('inventory');
-  const canStocktake = hasPerm('stocktake');
-  const canImsGroup = canInventory || canStocktake;
-  const canSales = hasPerm('sales');
+  const isFinanceDomain = moduleDomain === 'finance';
+  const isWarehouseDomain = moduleDomain === 'warehouse';
+
+  const canReceiving = !isFinanceDomain && hasPerm('receiving');
+  const canInventory = !isFinanceDomain && hasPerm('inventory');
+  const canStocktake = !isFinanceDomain && hasPerm('stocktake');
+  const canSales = !isWarehouseDomain && hasPerm('sales');
+  const canFinance = !isWarehouseDomain && hasPerm('finance');
   const canSettings = Boolean(user);
 
   const isReceivingGroupActive =
     workspace === 'receiving' && (activeView === 'orders' || activeView === 'items' || activeView === 'report');
   const isScanActive = workspace === 'receiving' && activeView === 'scan';
-  const isImsGroupActive = workspace === 'inventory' || workspace === 'stocktake';
+  const isStocktakeActive = workspace === 'stocktake';
+  const isInventoryActive = workspace === 'inventory';
   const isSalesActive = workspace === 'sales';
+  const isFinanceActive = workspace === 'finance';
   const isSettingsActive = workspace === 'settings';
 
   useEffect(() => {
     if (openGroup === 'receiving' && !canReceiving) setOpenGroup(null);
-    if (openGroup === 'ims' && !(canInventory && canStocktake)) setOpenGroup(null);
-  }, [openGroup, canReceiving, canInventory, canStocktake]);
+    if (openGroup === 'finance' && !canFinance) setOpenGroup(null);
+  }, [openGroup, canReceiving, canFinance]);
 
   useEffect(() => {
     if (!openGroup) return;
@@ -98,6 +118,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     setOpenGroup(null);
   };
 
+  const handleSelectFinance = (view: AppFinanceTab) => {
+    setWorkspace('finance');
+    if (setFinanceView) {
+      setFinanceView(view);
+    }
+    setOpenGroup(null);
+  };
+
   const toggleGroup = (group: Exclude<NavGroupKey, null>) => {
     setOpenGroup((prev) => (prev === group ? null : group));
   };
@@ -108,17 +136,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       : isReceivingGroupActive && (activeView === 'orders' || activeView === 'items')
       ? t('navOrders')
       : t('navReceivingGroup');
-
-  const imsSubLabel =
-    canInventory && !canStocktake
-      ? t('workspaceInventory')
-      : !canInventory && canStocktake
-      ? t('workspaceStocktake')
-      : workspace === 'stocktake'
-      ? t('workspaceStocktake')
-      : workspace === 'inventory'
-      ? t('navInventory')
-      : t('navInventoryGroup');
 
   return (
     <nav
@@ -172,39 +189,66 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           </div>
         )}
 
-        {openGroup === 'ims' && canInventory && canStocktake && (
+        {openGroup === 'finance' && canFinance && (
           <div className="grid grid-cols-1 gap-2 pt-1 px-1">
             <button
               type="button"
-              data-testid="nav-sub-inventory"
-              onClick={() => handleSelectWorkspace('inventory')}
+              data-testid="nav-sub-finance-income"
+              onClick={() => handleSelectFinance('income')}
               className={`w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all active:scale-95 ${
-                workspace === 'inventory'
-                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200 shadow-2xs'
+                workspace === 'finance' && financeView === 'income'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 shadow-2xs'
                   : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              <Package className="w-4 h-4 shrink-0" />
-              <span className="truncate">{t('workspaceInventory')}</span>
+              <ArrowDownCircle className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('navFinanceIncome')}</span>
             </button>
             <button
               type="button"
-              data-testid="nav-sub-stocktake"
-              onClick={() => handleSelectWorkspace('stocktake')}
+              data-testid="nav-sub-finance-expense"
+              onClick={() => handleSelectFinance('expense')}
               className={`w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all active:scale-95 ${
-                workspace === 'stocktake'
+                workspace === 'finance' && financeView === 'expense'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 shadow-2xs'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <ArrowUpCircle className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('navFinanceExpense')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="nav-sub-finance-summary"
+              onClick={() => handleSelectFinance('summary')}
+              className={`w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all active:scale-95 ${
+                workspace === 'finance' && financeView === 'summary'
                   ? 'bg-indigo-50 text-indigo-700 border-indigo-200 shadow-2xs'
                   : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              <ClipboardCheck className="w-4 h-4 shrink-0" />
-              <span className="truncate">{t('workspaceStocktake')}</span>
+              <PieChart className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('navFinanceSummary')}</span>
             </button>
           </div>
         )}
 
         {openGroup === 'settings' && canSettings && (
           <div className="grid grid-cols-1 gap-2 pt-1 px-1">
+            {onBackToModuleSelect && (
+              <button
+                type="button"
+                data-testid="nav-sub-switch-module"
+                onClick={() => {
+                  setOpenGroup(null);
+                  onBackToModuleSelect();
+                }}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-xs font-semibold text-indigo-700 transition-all active:scale-95 whitespace-nowrap"
+              >
+                <LayoutGrid className="w-4 h-4 shrink-0" />
+                <span className="truncate">{t('moduleBackToSelect')}</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="nav-sub-settings"
@@ -255,7 +299,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
       {/* Main permission-filtered bottom bar */}
       <div className="max-w-md sm:max-w-lg lg:max-w-xl mx-auto flex items-center justify-around">
-        {/* 1. 货单工作区 + 差异审计 */}
+        {/* 1. 货单 (+ 差异审计抽屉) */}
         {canReceiving && (
           <button
             type="button"
@@ -300,74 +344,43 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           </button>
         )}
 
-        {/* 2. 库存 + 盘点 */}
-        {canImsGroup && (
+        {/* 2. 盘点 */}
+        {canStocktake && (
           <button
             type="button"
-            data-testid="nav-group-ims"
-            aria-expanded={canInventory && canStocktake ? openGroup === 'ims' : undefined}
-            aria-controls={canInventory && canStocktake ? 'bottom-nav-group-drawer' : undefined}
-            onClick={() => {
-              if (canInventory && !canStocktake) {
-                handleSelectWorkspace('inventory');
-              } else if (!canInventory && canStocktake) {
-                handleSelectWorkspace('stocktake');
-              } else {
-                toggleGroup('ims');
-              }
-            }}
+            data-testid="nav-stocktake"
+            onClick={() => handleSelectWorkspace('stocktake')}
             className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-1 rounded-xl transition-all duration-150 active:scale-95 ${
-              isImsGroupActive || openGroup === 'ims'
+              isStocktakeActive
                 ? 'text-indigo-600 font-bold'
                 : 'text-slate-500 hover:text-slate-800 font-medium'
             }`}
-            title={imsSubLabel}
+            title={t('workspaceStocktake')}
           >
-            <div className="relative flex items-center gap-0.5">
-              {(!canInventory && canStocktake) || workspace === 'stocktake' ? (
-                <ClipboardCheck
-                  className={`w-5 h-5 ${
-                    isImsGroupActive || openGroup === 'ims'
-                      ? 'text-indigo-600 stroke-[2.3]'
-                      : 'text-slate-400'
-                  }`}
-                />
-              ) : (
-                <Package
-                  className={`w-5 h-5 ${
-                    isImsGroupActive || openGroup === 'ims'
-                      ? 'text-indigo-600 stroke-[2.3]'
-                      : 'text-slate-400'
-                  }`}
-                />
-              )}
-              {canInventory && canStocktake && (
-                openGroup === 'ims' ? (
-                  <ChevronDown className="w-3 h-3 text-indigo-600" />
-                ) : (
-                  <ChevronUp
-                    className={`w-3 h-3 ${isImsGroupActive ? 'text-indigo-600' : 'text-slate-400'}`}
-                  />
-                )
-              )}
+            <div className="relative flex items-center justify-center">
+              <ClipboardCheck
+                className={`w-5 h-5 ${
+                  isStocktakeActive ? 'text-indigo-600 stroke-[2.3]' : 'text-slate-400'
+                }`}
+              />
             </div>
             <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
-              {imsSubLabel}
+              {t('navStocktake')}
             </span>
-            {isImsGroupActive && (
+            {isStocktakeActive && (
               <span className="absolute bottom-0 w-7 h-0.5 bg-indigo-600 rounded-full" />
             )}
           </button>
         )}
 
-        {/* 3. 极速扫码 (居中凸出主扫码按钮) */}
+        {/* 3. 扫码 (居中凸出主扫码按钮) */}
         {canReceiving && (
           <button
             type="button"
             data-testid="nav-scan"
             onClick={() => handleSelectReceiving('scan')}
             className="relative flex flex-col items-center justify-center flex-1 min-w-0 py-0.5 px-1 group active:scale-95 transition-transform"
-            title="极速扫码 (底端常驻输入框，扫码立即弹出商品信息)"
+            title={t('navScan')}
           >
             <div
               className={`w-11 h-11 -mt-4 rounded-full flex items-center justify-center shadow-md transition-all duration-150 border-2 ${
@@ -388,13 +401,122 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           </button>
         )}
 
+        {/* 4. 库存 */}
+        {canInventory && (
+          <button
+            type="button"
+            data-testid="nav-inventory"
+            onClick={() => handleSelectWorkspace('inventory')}
+            className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-1 rounded-xl transition-all duration-150 active:scale-95 ${
+              isInventoryActive
+                ? 'text-indigo-600 font-bold'
+                : 'text-slate-500 hover:text-slate-800 font-medium'
+            }`}
+            title={t('workspaceInventory')}
+          >
+            <div className="relative flex items-center justify-center">
+              <Package
+                className={`w-5 h-5 ${
+                  isInventoryActive ? 'text-indigo-600 stroke-[2.3]' : 'text-slate-400'
+                }`}
+              />
+            </div>
+            <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+              {t('navInventory')}
+            </span>
+            {isInventoryActive && (
+              <span className="absolute bottom-0 w-7 h-0.5 bg-indigo-600 rounded-full" />
+            )}
+          </button>
+        )}
+
+        {/* 财务管理专属 4 项直达菜单（仅在经理选择财务管理模块后显示）：收支总览 / 收入 / 支出 / 销售分析 */}
+        {isFinanceDomain && canFinance && (
+          <>
+            <button
+              type="button"
+              data-testid="nav-finance-summary"
+              onClick={() => handleSelectFinance('summary')}
+              className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-1 rounded-xl transition-all duration-150 active:scale-95 ${
+                workspace === 'finance' && financeView === 'summary'
+                  ? 'text-indigo-600 font-bold'
+                  : 'text-slate-500 hover:text-slate-800 font-medium'
+              }`}
+            >
+              <PieChart
+                className={`w-5 h-5 ${
+                  workspace === 'finance' && financeView === 'summary'
+                    ? 'text-indigo-600 stroke-[2.3]'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+                {lang === 'zh' ? '收支总览' : t('navFinanceSummary')}
+              </span>
+              {workspace === 'finance' && financeView === 'summary' && (
+                <span className="absolute bottom-0 w-7 h-0.5 bg-indigo-600 rounded-full" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="nav-finance-income"
+              onClick={() => handleSelectFinance('income')}
+              className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-1 rounded-xl transition-all duration-150 active:scale-95 ${
+                workspace === 'finance' && financeView === 'income'
+                  ? 'text-emerald-600 font-bold'
+                  : 'text-slate-500 hover:text-slate-800 font-medium'
+              }`}
+            >
+              <ArrowDownCircle
+                className={`w-5 h-5 ${
+                  workspace === 'finance' && financeView === 'income'
+                    ? 'text-emerald-600 stroke-[2.3]'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+                {lang === 'zh' ? '收入' : t('navFinanceIncome')}
+              </span>
+              {workspace === 'finance' && financeView === 'income' && (
+                <span className="absolute bottom-0 w-7 h-0.5 bg-emerald-600 rounded-full" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="nav-finance-expense"
+              onClick={() => handleSelectFinance('expense')}
+              className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-1 rounded-xl transition-all duration-150 active:scale-95 ${
+                workspace === 'finance' && financeView === 'expense'
+                  ? 'text-rose-600 font-bold'
+                  : 'text-slate-500 hover:text-slate-800 font-medium'
+              }`}
+            >
+              <ArrowUpCircle
+                className={`w-5 h-5 ${
+                  workspace === 'finance' && financeView === 'expense'
+                    ? 'text-rose-600 stroke-[2.3]'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+                {lang === 'zh' ? '支出' : t('navFinanceExpense')}
+              </span>
+              {workspace === 'finance' && financeView === 'expense' && (
+                <span className="absolute bottom-0 w-7 h-0.5 bg-rose-600 rounded-full" />
+              )}
+            </button>
+          </>
+        )}
+
         {/* 4. 销售分析 */}
         {canSales && (
           <button
             type="button"
             data-testid="nav-sales"
             onClick={() => handleSelectWorkspace('sales')}
-            className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-1 rounded-xl transition-all duration-150 active:scale-95 ${
+            className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-0.5 sm:px-1 rounded-xl transition-all duration-150 active:scale-95 ${
               isSalesActive
                 ? 'text-indigo-600 font-bold'
                 : 'text-slate-500 hover:text-slate-800 font-medium'
@@ -406,10 +528,50 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 className={`w-5 h-5 ${isSalesActive ? 'text-indigo-600 stroke-[2.3]' : 'text-slate-400'}`}
               />
             </div>
-            <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+            <span className="text-[10.5px] sm:text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
               {t('workspaceSales')}
             </span>
             {isSalesActive && (
+              <span className="absolute bottom-0 w-7 h-0.5 bg-indigo-600 rounded-full" />
+            )}
+          </button>
+        )}
+
+        {/* 5. 收支管理（非经理角色直接拥有 finance 权限时保留折叠菜单） */}
+        {!isFinanceDomain && canFinance && (
+          <button
+            type="button"
+            data-testid="nav-group-finance"
+            aria-expanded={openGroup === 'finance'}
+            aria-controls="bottom-nav-group-drawer"
+            onClick={() => toggleGroup('finance')}
+            className={`relative flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-0.5 sm:px-1 rounded-xl transition-all duration-150 active:scale-95 ${
+              isFinanceActive || openGroup === 'finance'
+                ? 'text-indigo-600 font-bold'
+                : 'text-slate-500 hover:text-slate-800 font-medium'
+            }`}
+            title={t('workspaceFinance')}
+          >
+            <div className="relative flex items-center gap-0.5">
+              <Wallet
+                className={`w-5 h-5 ${
+                  isFinanceActive || openGroup === 'finance'
+                    ? 'text-indigo-600 stroke-[2.3]'
+                    : 'text-slate-400'
+                }`}
+              />
+              {openGroup === 'finance' ? (
+                <ChevronDown className="w-3 h-3 text-indigo-600" />
+              ) : (
+                <ChevronUp
+                  className={`w-3 h-3 ${isFinanceActive ? 'text-indigo-600' : 'text-slate-400'}`}
+                />
+              )}
+            </div>
+            <span className="text-[10.5px] sm:text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+              {t('navFinanceGroup')}
+            </span>
+            {isFinanceActive && (
               <span className="absolute bottom-0 w-7 h-0.5 bg-indigo-600 rounded-full" />
             )}
           </button>

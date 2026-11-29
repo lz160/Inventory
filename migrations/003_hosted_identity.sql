@@ -13,7 +13,7 @@ BEGIN
     username varchar(64) NOT NULL UNIQUE,
     display_name nvarchar(100) NOT NULL,
     password_hash varchar(200) NOT NULL,
-    role varchar(12) NOT NULL CHECK (role IN ('admin', 'manager', 'staff')),
+    role varchar(12) NOT NULL CHECK (role IN ('admin', 'director', 'manager', 'staff')),
     permissions_json nvarchar(500) NOT NULL CHECK (ISJSON(permissions_json) = 1),
     all_stores bit NOT NULL,
     is_active bit NOT NULL,

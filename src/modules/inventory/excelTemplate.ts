@@ -23,13 +23,13 @@ export const INVENTORY_TEMPLATE_HEADERS = [
   '箱规换算率_conv2ndtobarcode',
 ] as const;
 
-export function buildInventoryExportRows(products: G1Product[]) {
+export function buildInventoryExportRows(products: G1Product[], includeCost = true) {
   return products.map((p) => {
     const vat = calculateVatMetrics(p.Cena, p.Cena2);
     const status = getStockStatus(p.Surplus, p.WarningAt);
     const statusLabel =
       status === 'out' ? '缺货 (out)' : status === 'low' ? '低库存 (low)' : '有货 (in)';
-    return {
+    const row: Record<string, any> = {
       条码_Barcode: p.Barcode,
       商品名称_Nazov: p.Nazov,
       货号_Kod: p.Kod || '',
@@ -41,18 +41,21 @@ export function buildInventoryExportRows(products: G1Product[]) {
       警戒线_WarningAt: Number(Number(p.WarningAt ?? 0).toFixed(0)),
       库存状态_Status: statusLabel,
       '售价(含VAT 23%)_Cena': Number(Number(p.Cena ?? 0).toFixed(2)),
-      '净售价(不含税)_NetPrice': Number(vat.netPrice.toFixed(2)),
-      '进货价(不含税)_Cena2': Number(Number(p.Cena2 ?? 0).toFixed(2)),
-      '净毛利(EUR)_NetMargin': Number(vat.netMargin.toFixed(2)),
-      '净毛利率(%)_NetMarginRate':
-        vat.netMarginRate === null ? '' : Number((vat.netMarginRate * 100).toFixed(1)),
-      第二条码_barcode2nd: p.barcode2nd || '',
-      箱规换算率_conv2ndtobarcode: Number(Number(p.conv2ndtobarcode ?? 0).toFixed(0)),
     };
+    if (includeCost) {
+      row['净售价(不含税)_NetPrice'] = Number(vat.netPrice.toFixed(2));
+      row['进货价(不含税)_Cena2'] = Number(Number(p.Cena2 ?? 0).toFixed(2));
+      row['净毛利(EUR)_NetMargin'] = Number(vat.netMargin.toFixed(2));
+      row['净毛利率(%)_NetMarginRate'] =
+        vat.netMarginRate === null ? '' : Number((vat.netMarginRate * 100).toFixed(1));
+    }
+    row['第二条码_barcode2nd'] = p.barcode2nd || '';
+    row['箱规换算率_conv2ndtobarcode'] = Number(Number(p.conv2ndtobarcode ?? 0).toFixed(0));
+    return row;
   });
 }
 
-function applyColumnWidths(ws: XLSX.WorkSheet) {
+function applyColumnWidths(ws: XLSX.WorkSheet, includeCost = true) {
   ws['!cols'] = [
     { wch: 16 }, // Barcode
     { wch: 30 }, // Nazov
@@ -65,17 +68,25 @@ function applyColumnWidths(ws: XLSX.WorkSheet) {
     { wch: 14 }, // WarningAt
     { wch: 14 }, // Status
     { wch: 18 }, // Cena
-    { wch: 16 }, // NetPrice
-    { wch: 18 }, // Cena2
-    { wch: 16 }, // NetMargin
-    { wch: 18 }, // NetMarginRate
+    ...(includeCost
+      ? [
+          { wch: 16 }, // NetPrice
+          { wch: 18 }, // Cena2
+          { wch: 16 }, // NetMargin
+          { wch: 18 }, // NetMarginRate
+        ]
+      : []),
     { wch: 16 }, // barcode2nd
     { wch: 18 }, // conv2ndtobarcode
   ];
 }
 
-export function buildInventoryExportWorkbookBytes(products: G1Product[]): Uint8Array {
-  const sheetRows = buildInventoryExportRows(products);
+export function buildInventoryExportWorkbookBytes(
+  products: G1Product[],
+  options: { includeCost?: boolean } = {}
+): Uint8Array {
+  const includeCost = options.includeCost !== false;
+  const sheetRows = buildInventoryExportRows(products, includeCost);
   const emptyRow: Record<string, any> = {
     条码_Barcode: '',
     商品名称_Nazov: '',
@@ -88,49 +99,59 @@ export function buildInventoryExportWorkbookBytes(products: G1Product[]): Uint8A
     警戒线_WarningAt: 0,
     库存状态_Status: '',
     '售价(含VAT 23%)_Cena': 0,
-    '净售价(不含税)_NetPrice': 0,
-    '进货价(不含税)_Cena2': 0,
-    '净毛利(EUR)_NetMargin': 0,
-    '净毛利率(%)_NetMarginRate': '',
+    ...(includeCost
+      ? {
+          '净售价(不含税)_NetPrice': 0,
+          '进货价(不含税)_Cena2': 0,
+          '净毛利(EUR)_NetMargin': 0,
+          '净毛利率(%)_NetMarginRate': '',
+        }
+      : {}),
     第二条码_barcode2nd: '',
     箱规换算率_conv2ndtobarcode: 0,
   };
 
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(sheetRows.length > 0 ? sheetRows : [emptyRow]);
-  applyColumnWidths(ws);
+  applyColumnWidths(ws, includeCost);
   XLSX.utils.book_append_sheet(wb, ws, 'Inventory');
   const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
   return new Uint8Array(out);
 }
 
-export function buildInventoryImportTemplateBytes(categories: CategoryDef[] = CATEGORY_DICTIONARY): Uint8Array {
+export function buildInventoryImportTemplateBytes(
+  categories: CategoryDef[] = CATEGORY_DICTIONARY,
+  options: { includeCost?: boolean } = {}
+): Uint8Array {
+  const includeCost = options.includeCost !== false;
   const sampleCategory = categories.find((category) => category.code === 'food_snack') ?? categories[0];
-  const sampleRows = [
-    {
-      条码_Barcode: '8580000000001',
-      商品名称_Nazov: 'Vzorový produkt / 示例商品（可修改或删除此行）',
-      货号_Kod: 'SKU-001',
-      供应商_Supplier: 'Dodávateľ s.r.o.',
-      品类编码_Category: sampleCategory?.code ?? '',
-      品类名称_ZH: sampleCategory?.name_zh ?? '',
-      品类名称_SK: sampleCategory?.name_sk ?? '',
-      可售库存_Surplus: 24,
-      警戒线_WarningAt: 5,
-      库存状态_Status: '有货 (in)',
-      '售价(含VAT 23%)_Cena': 2.46,
-      '净售价(不含税)_NetPrice': 2.0,
-      '进货价(不含税)_Cena2': 1.2,
-      '净毛利(EUR)_NetMargin': 0.8,
-      '净毛利率(%)_NetMarginRate': 40.0,
-      第二条码_barcode2nd: '',
-      箱规换算率_conv2ndtobarcode: 1,
-    },
-  ];
+  const sampleRow: Record<string, any> = {
+    条码_Barcode: '8580000000001',
+    商品名称_Nazov: 'Vzorový produkt / 示例商品（可修改或删除此行）',
+    货号_Kod: 'SKU-001',
+    供应商_Supplier: 'Dodávateľ s.r.o.',
+    品类编码_Category: sampleCategory?.code ?? '',
+    品类名称_ZH: sampleCategory?.name_zh ?? '',
+    品类名称_SK: sampleCategory?.name_sk ?? '',
+    可售库存_Surplus: 24,
+    警戒线_WarningAt: 5,
+    库存状态_Status: '有货 (in)',
+    '售价(含VAT 23%)_Cena': 2.46,
+    ...(includeCost
+      ? {
+          '净售价(不含税)_NetPrice': 2.0,
+          '进货价(不含税)_Cena2': 1.2,
+          '净毛利(EUR)_NetMargin': 0.8,
+          '净毛利率(%)_NetMarginRate': 40.0,
+        }
+      : {}),
+    第二条码_barcode2nd: '',
+    箱规换算率_conv2ndtobarcode: 1,
+  };
 
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(sampleRows);
-  applyColumnWidths(ws);
+  const ws = XLSX.utils.json_to_sheet([sampleRow]);
+  applyColumnWidths(ws, includeCost);
   XLSX.utils.book_append_sheet(wb, ws, 'Inventory');
 
   const guideRows = [
@@ -160,12 +181,14 @@ export function buildInventoryImportTemplateBytes(categories: CategoryDef[] = CA
       导入行为说明: '可用库存数量，支持负数及小数。',
     },
     {
-      字段列名: '售价(含VAT 23%)_Cena / 进货价(不含税)_Cena2',
+      字段列名: includeCost ? '售价(含VAT 23%)_Cena / 进货价(不含税)_Cena2' : '售价(含VAT 23%)_Cena',
       是否必填: '选填',
-      导入行为说明: '欧元金额（非负数值）。修改售价/进货价会自动写入 PriceHistory。',
+      导入行为说明: includeCost
+        ? '欧元金额（非负数值）。修改售价/进货价会自动写入 PriceHistory。'
+        : '欧元金额（非负数值）。修改售价会自动写入 PriceHistory。',
     },
     {
-      字段列名: '警戒线_WarningAt / 状态 / 净售价 / 毛利字段',
+      字段列名: includeCost ? '警戒线_WarningAt / 状态 / 净售价 / 毛利字段' : '警戒线_WarningAt / 状态',
       是否必填: '只读参考列',
       导入行为说明: '自动计算或由盘点模块管理，导入已有商品时不会覆盖 WarningAt。',
     },
@@ -226,11 +249,16 @@ export interface ParsedWorkbookRow {
   error?: string;
 }
 
-export function parseInventoryWorkbook(data: ArrayBuffer | Uint8Array, categories: CategoryDef[] = CATEGORY_DICTIONARY): {
+export function parseInventoryWorkbook(
+  data: ArrayBuffer | Uint8Array,
+  categories: CategoryDef[] = CATEGORY_DICTIONARY,
+  options: { includeCost?: boolean } = {}
+): {
   parsedRows: ParsedWorkbookRow[];
   validItems: InventoryImportItemInput[];
   errorCount: number;
 } {
+  const includeCost = options.includeCost !== false;
   const wb = XLSX.read(data, { type: data instanceof Uint8Array ? 'array' : 'array' });
   const sheetName =
     wb.SheetNames.find((n) => n.toLowerCase() === 'inventory') || wb.SheetNames[0];
@@ -333,7 +361,7 @@ export function parseInventoryWorkbook(data: ArrayBuffer | Uint8Array, categorie
       ...(resolvedCat ? { category: resolvedCat } : {}),
       ...(surplusParsed.value !== undefined ? { Surplus: surplusParsed.value } : {}),
       ...(cenaParsed.value !== undefined ? { Cena: cenaParsed.value } : {}),
-      ...(cena2Parsed.value !== undefined ? { Cena2: cena2Parsed.value } : {}),
+      ...(includeCost && cena2Parsed.value !== undefined ? { Cena2: cena2Parsed.value } : {}),
       ...(String(bc2Raw ?? '').trim() ? { barcode2nd: String(bc2Raw).trim() } : {}),
       ...(convParsed.value !== undefined ? { conv2ndtobarcode: convParsed.value } : {}),
     };

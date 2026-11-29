@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { useIms, isConflict40901 } from '../../context/ImsContext';
+import { canViewCostAndMargin } from '../../core/auth/permissions';
 import type { CategoryDef } from '../../modules/sales/category-rules';
 import type { G1Product } from '../../modules/inventory/types';
 import {
@@ -24,7 +25,8 @@ export const InventoryCreateModal: React.FC<InventoryCreateModalProps> = ({
   onClose,
   onCreated,
 }) => {
-  const { lang, t, apiCall, showToast } = useIms();
+  const { lang, t, apiCall, showToast, user } = useIms();
+  const canViewCost = canViewCostAndMargin(user);
   const [form, setForm] = useState<CreateProductFormState>(createEmptyProductForm);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
@@ -45,7 +47,7 @@ export const InventoryCreateModal: React.FC<InventoryCreateModalProps> = ({
     try {
       await apiCall<G1Product>('/api/g1/products', {
         method: 'POST',
-        body: JSON.stringify(buildCreateProductBody(form)),
+        body: JSON.stringify(buildCreateProductBody(form, canViewCost)),
       });
       showToast(lang === 'zh' ? '商品新建成功' : 'Produkt vytvorený', 'success');
       setForm(createEmptyProductForm());
@@ -131,7 +133,7 @@ export const InventoryCreateModal: React.FC<InventoryCreateModalProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className={`grid ${canViewCost ? 'grid-cols-3' : 'grid-cols-2'} gap-3`}>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Cena (EUR)</label>
               <input
@@ -143,17 +145,19 @@ export const InventoryCreateModal: React.FC<InventoryCreateModalProps> = ({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Cena2 (EUR)</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.Cena2}
-                onChange={(e) => setForm({ ...form, Cena2: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
+            {canViewCost && (
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Cena2 (EUR)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.Cena2}
+                  onChange={(e) => setForm({ ...form, Cena2: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            )}
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Surplus</label>
               <input

@@ -1,15 +1,18 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
 import {
   calculateVatMetrics,
   clampPagination,
   filterEditablePatch,
   getStockStatus,
   normalizeBarcode,
+  redactProductCostFields,
   validateCreateProductPayload,
   validateSort,
 } from '../../src/modules/inventory/validators';
 import {
+  buildInventoryExportWorkbookBytes,
   buildInventoryImportTemplateBytes,
   parseInventoryWorkbook,
   resolveCategoryCode,
@@ -316,6 +319,100 @@ describe('M1 Inventory Unit Tests', () => {
       line2: '500ml',
       line3: null,
     });
+  });
+
+  it('redacts cost and margin fields in responses, patches, and Excel exports when includeCost=false', () => {
+    const sample: G1Product = {
+      Nazov: 'Sample Cost Item',
+      Cena: 2.46,
+      PovCena: 3.0,
+      Barcode: '8589000000001',
+      Mnozstvo: 1,
+      Kod: 'C-01',
+      Element: '',
+      Class: '',
+      Reserved: 0,
+      Surplus: 10,
+      VIPnoDiscount: 0,
+      barcode2nd: '',
+      conv2ndtobarcode: 1,
+      barcodeType: 0,
+      DPHtype: 1,
+      PurchasePrice: 1.05,
+      Dozen: 0,
+      Box: 0,
+      menupackage: '',
+      Picture: '',
+      Cena2: 1.2,
+      WarningAt: 2,
+      MoreSurplus: '',
+      ExpiryDate: null,
+      PurchaseCountry: '',
+      Supplier: 'DemoSup',
+      Companions: '',
+      NotNewForCloud: 1,
+      IsUpdateCloud: 0,
+      InstallDate: '2026-11-01T00:00:00.000Z',
+      Shelves: null,
+      LastInstallQty: 0,
+    };
+
+    const redacted = redactProductCostFields(sample, false);
+    assert.equal('Cena2' in redacted, false);
+    assert.equal('PurchasePrice' in redacted, false);
+    assert.equal(redacted.Cena, 2.46);
+
+    assert.equal('Cena2' in redactProductCostFields(sample, true), true);
+
+    assert.throws(() => filterEditablePatch({ Cena2: 9.9, PurchasePrice: 8.8 }, { allowCostFields: false }), {
+      message: /没有可更新/,
+    });
+    const strippedPatch = filterEditablePatch(
+      { Nazov: 'Updated', Cena: 3.0, Cena2: 9.9, PurchasePrice: 8.8 },
+      { allowCostFields: false }
+    );
+    assert.deepEqual(strippedPatch, { Nazov: 'Updated', Cena: 3.0 });
+
+    const createdNoCost = validateCreateProductPayload(
+      { Barcode: '8589000000002', Nazov: 'Staff Created', Cena: 2.5, Cena2: 1.1, PurchasePrice: 0.9 },
+      '2026-11-01T00:00:00.000Z',
+      { allowCostFields: false }
+    );
+    assert.equal(createdNoCost.Cena2, 0);
+    assert.equal(createdNoCost.PurchasePrice, 0);
+
+    const exportBytes = buildInventoryExportWorkbookBytes([sample], { includeCost: false });
+    const exportWb = XLSX.read(exportBytes, { type: 'array' });
+    const exportRows = XLSX.utils.sheet_to_json<Record<string, any>>(exportWb.Sheets.Inventory);
+    assert.equal(exportRows.length, 1);
+    assert.equal('进货价(不含税)_Cena2' in exportRows[0], false);
+    assert.equal('净毛利(EUR)_NetMargin' in exportRows[0], false);
+    assert.equal('净毛利率(%)_NetMarginRate' in exportRows[0], false);
+    assert.equal(exportRows[0]['售价(含VAT 23%)_Cena'], 2.46);
+
+    const tplBytesNoCost = buildInventoryImportTemplateBytes(undefined, { includeCost: false });
+    const tplWb = XLSX.read(tplBytesNoCost, { type: 'array' });
+    const tplRows = XLSX.utils.sheet_to_json<Record<string, any>>(tplWb.Sheets.Inventory);
+    assert.equal('进货价(不含税)_Cena2' in tplRows[0], false);
+    assert.equal('净毛利(EUR)_NetMargin' in tplRows[0], false);
+
+    const parsedFullTplAsStaff = parseInventoryWorkbook(buildInventoryImportTemplateBytes(), undefined, {
+      includeCost: false,
+    });
+    assert.equal('Cena2' in parsedFullTplAsStaff.validItems[0], false);
+
+    const editForm = createInitialEditForm(sample);
+    const staffPatch = buildEditProductPatch(editForm, false);
+    assert.equal('Cena2' in staffPatch, false);
+    assert.equal('PurchasePrice' in staffPatch, false);
+
+    const createForm = createEmptyProductForm();
+    createForm.Barcode = '8589000000003';
+    createForm.Nazov = 'Staff Form';
+    createForm.Cena = '4.0';
+    createForm.Cena2 = '2.0';
+    const staffCreateBody = buildCreateProductBody(createForm, false);
+    assert.equal('Cena2' in staffCreateBody, false);
   });
 });
 

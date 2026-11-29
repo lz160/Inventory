@@ -233,16 +233,17 @@ export function createInitialEditForm(product: G1Product): EditProductFormState 
   };
 }
 
-export function buildEditProductPatch(form: EditProductFormState): Record<string, unknown> {
-  return {
+export function buildEditProductPatch(
+  form: EditProductFormState,
+  includeCost = true
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {
     Nazov: form.Nazov,
     Kod: form.Kod,
     Surplus: form.Surplus === '' ? 0 : Number(form.Surplus),
     Mnozstvo: form.Mnozstvo === '' ? 0 : Number(form.Mnozstvo),
     Cena: form.Cena === '' ? 0 : Number(form.Cena),
-    Cena2: form.Cena2 === '' ? 0 : Number(form.Cena2),
     PovCena: form.PovCena === '' ? 0 : Number(form.PovCena),
-    PurchasePrice: form.PurchasePrice === '' ? 0 : Number(form.PurchasePrice),
     Supplier: form.Supplier,
     barcode2nd: form.barcode2nd,
     conv2ndtobarcode: form.conv2ndtobarcode === '' ? 0 : Number(form.conv2ndtobarcode),
@@ -256,6 +257,11 @@ export function buildEditProductPatch(form: EditProductFormState): Record<string
     Reserved: form.Reserved ? 1 : 0,
     VIPnoDiscount: form.VIPnoDiscount ? 1 : 0,
   };
+  if (includeCost) {
+    patch.Cena2 = form.Cena2 === '' ? 0 : Number(form.Cena2);
+    patch.PurchasePrice = form.PurchasePrice === '' ? 0 : Number(form.PurchasePrice);
+  }
+  return patch;
 }
 
 export interface CreateProductFormState {
@@ -288,13 +294,16 @@ export function createEmptyProductForm(): CreateProductFormState {
   };
 }
 
-export function buildCreateProductBody(form: CreateProductFormState): Record<string, unknown> {
+export function buildCreateProductBody(
+  form: CreateProductFormState,
+  includeCost = true
+): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     Barcode: form.Barcode,
     Nazov: form.Nazov,
   };
   if (form.Cena !== '') payload.Cena = Number(form.Cena);
-  if (form.Cena2 !== '') payload.Cena2 = Number(form.Cena2);
+  if (includeCost && form.Cena2 !== '') payload.Cena2 = Number(form.Cena2);
   if (form.Surplus !== '') payload.Surplus = Number(form.Surplus);
   if (form.Kod.trim() !== '') payload.Kod = form.Kod.trim();
   if (form.Supplier.trim() !== '') payload.Supplier = form.Supplier.trim();

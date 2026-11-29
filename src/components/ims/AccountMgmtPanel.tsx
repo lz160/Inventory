@@ -6,6 +6,7 @@ import {
   Trash2,
   Loader2,
   ShieldCheck,
+  IdCard,
 } from 'lucide-react';
 import { UserSummary, useIms } from '../../context/ImsContext';
 import {
@@ -16,6 +17,21 @@ import {
   UserRole,
   isPermissionAllowedForRole,
 } from '../../core/auth/permissions';
+import type { EmployeeRecord } from '../../modules/finance/types';
+
+interface AdminEmployeeRow extends EmployeeRecord {
+  storeName?: string;
+  storeCode?: string;
+}
+
+function getTodayIso(): string {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Bratislava',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
 
 interface StoreOption {
   id: number;
@@ -64,6 +80,27 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
+  // Employee directory state (moved from FinanceExpenseView)
+  const [employees, setEmployees] = useState<AdminEmployeeRow[]>([]);
+  const [empLoading, setEmpLoading] = useState(true);
+  const [empFilterStoreId, setEmpFilterStoreId] = useState<string>('');
+  const [empForm, setEmpForm] = useState({
+    store_id: stores[0]?.id ? String(stores[0].id) : '',
+    name: '',
+    position: '',
+    phone: '',
+    start_date: getTodayIso(),
+    note: '',
+  });
+  const [creatingEmp, setCreatingEmp] = useState(false);
+  const [confirmDeleteEmpId, setConfirmDeleteEmpId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!empForm.store_id && stores[0]?.id) {
+      setEmpForm((p) => ({ ...p, store_id: String(stores[0].id) }));
+    }
+  }, [stores, empForm.store_id]);
+
   const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
@@ -76,12 +113,30 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
     }
   }, [apiCall, showToast]);
 
+  const loadEmployees = useCallback(async () => {
+    setEmpLoading(true);
+    try {
+      const query = empFilterStoreId ? `?storeId=${encodeURIComponent(empFilterStoreId)}` : '';
+      const res = await apiCall<{ rows: AdminEmployeeRow[] }>(`/api/employees${query}`);
+      setEmployees(res.rows);
+    } catch (err: any) {
+      showToast(err?.message || (lang === 'zh' ? '读取员工档案失败' : 'Nepodarilo sa načítať zamestnancov'), 'error');
+    } finally {
+      setEmpLoading(false);
+    }
+  }, [apiCall, empFilterStoreId, lang, showToast]);
+
   useEffect(() => {
     loadUsers();
   }, [loadUsers]);
 
+  useEffect(() => {
+    loadEmployees();
+  }, [loadEmployees]);
+
   const roleLabel = (role: UserRole) => {
     if (role === 'admin') return t('userRoleAdmin');
+    if (role === 'director') return t('userRoleDirector');
     if (role === 'manager') return t('userRoleManager');
     return t('userRoleStaff');
   };
@@ -96,6 +151,8 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
         return t('userPermStocktake');
       case 'sales':
         return t('userPermSales');
+      case 'finance':
+        return t('userPermFinance');
       case 'db_settings':
         return t('userPermDbSettings');
       case 'user_mgmt':
@@ -140,7 +197,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
       ...prev,
       role: nextRole,
       permissions: [...ROLE_DEFAULT_PERMISSIONS[nextRole]],
-      allStores: nextRole === 'admin' ? true : prev.allStores,
+      allStores: nextRole === 'admin' || nextRole === 'director' ? true : prev.allStores,
     }));
   };
 
@@ -224,6 +281,53 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
     }
   };
 
+  const handleCreateEmployee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!empForm.store_id) {
+      showToast(lang === 'zh' ? '请选择员工所属门店' : 'Vyberte predajňu', 'error');
+      return;
+    }
+    setCreatingEmp(true);
+    try {
+      await apiCall('/api/employees', {
+        method: 'POST',
+        body: JSON.stringify({
+          store_id: Number(empForm.store_id),
+          name: empForm.name.trim(),
+          position: empForm.position.trim(),
+          phone: empForm.phone.trim(),
+          start_date: empForm.start_date,
+          note: empForm.note.trim(),
+        }),
+      });
+      setEmpForm((p) => ({
+        store_id: p.store_id || (stores[0]?.id ? String(stores[0].id) : ''),
+        name: '',
+        position: '',
+        phone: '',
+        start_date: getTodayIso(),
+        note: '',
+      }));
+      showToast(lang === 'zh' ? '员工档案已添加' : 'Zamestnanec pridaný', 'success');
+      await loadEmployees();
+    } catch (err: any) {
+      showToast(err?.message || (lang === 'zh' ? '添加员工失败' : 'Pridanie zlyhalo'), 'error');
+    } finally {
+      setCreatingEmp(false);
+    }
+  };
+
+  const handleDeleteEmployee = async (id: number) => {
+    try {
+      await apiCall(`/api/employees/${id}`, { method: 'DELETE' });
+      setConfirmDeleteEmpId(null);
+      showToast(lang === 'zh' ? '员工档案已删除' : 'Zamestnanec odstránený', 'success');
+      await loadEmployees();
+    } catch (err: any) {
+      showToast(err?.message || (lang === 'zh' ? '删除员工失败' : 'Odstránenie zlyhalo'), 'error');
+    }
+  };
+
   const renderPermissionAndStoreFields = (
     form: AccountFormState,
     setter: React.Dispatch<React.SetStateAction<AccountFormState>>,
@@ -289,8 +393,8 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
               ? '系统管理员仅负责管理账户、权限与各门店 SQL 连接设置（不操作业务模块）。'
               : 'Správca spravuje iba účty, oprávnenia a SQL nastavenia predajní.'
             : lang === 'zh'
-            ? '店长与店员仅可操作业务模块并在「设置」中修改各自登录密码，无权读写门店数据库连接配置。'
-            : 'Vedúci a personál môžu meniť iba svoje heslo; konfigurácia DB predajne je vyhradená pre admina.'}
+            ? '经理/店长/店员仅操作业务模块并在「设置」中修改各自登录密码，无权读写门店数据库连接配置与账户门店管理。'
+            : 'Riaditeľ, vedúci a personál obsluhujú prevádzkové moduly a menia iba svoje heslo; konfigurácia DB a správa účtov je vyhradená pre admina.'}
         </p>
       </div>
 
@@ -371,10 +475,11 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
   };
 
   return (
-    <section
-      data-testid="account-mgmt-panel"
-      className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4"
-    >
+    <div className="space-y-4">
+      <section
+        data-testid="account-mgmt-panel"
+        className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4"
+      >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1">
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -637,5 +742,191 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
         </div>
       )}
     </section>
+
+      {/* Employee Profiles (moved from Finance HR section) */}
+      <section
+        data-testid="employee-mgmt-panel"
+        className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <IdCard className="w-4 h-4 text-indigo-600" />
+              <span>{lang === 'zh' ? '员工档案 (employees)' : 'Zamestnanci'}</span>
+            </h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              {lang === 'zh'
+                ? '管理各门店员工花名册，财务模块中的工资发放与请假记录将同步读取此处档案。'
+                : 'Správa zoznamu zamestnancov podľa predajní pre evidenciu miezd a dovoleniek.'}
+            </p>
+          </div>
+          {stores.length > 1 && (
+            <select
+              aria-label={lang === 'zh' ? '按门店筛选员工' : 'Filtrovať podľa predajne'}
+              data-testid="employee-filter-store"
+              value={empFilterStoreId}
+              onChange={(e) => setEmpFilterStoreId(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 self-start sm:self-auto"
+            >
+              <option value="">{lang === 'zh' ? '全部门店员工' : 'Všetky predajne'}</option>
+              {stores.map((s) => (
+                <option key={s.id} value={String(s.id)}>
+                  {s.storeName} ({s.storeCode})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleCreateEmployee}
+          data-testid="add-employee-form"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5 items-end"
+        >
+          <select
+            aria-label={lang === 'zh' ? '所属门店' : 'Predajňa'}
+            data-testid="employee-store-select"
+            value={empForm.store_id}
+            onChange={(e) => setEmpForm((p) => ({ ...p, store_id: e.target.value }))}
+            required
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
+          >
+            {stores.length === 0 && <option value="">{lang === 'zh' ? '暂无门店' : 'Žiadna predajňa'}</option>}
+            {stores.map((s) => (
+              <option key={s.id} value={String(s.id)}>
+                {s.storeName} ({s.storeCode})
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            data-testid="employee-name-input"
+            placeholder={lang === 'zh' ? '员工姓名 *' : 'Meno *'}
+            value={empForm.name}
+            onChange={(e) => setEmpForm((p) => ({ ...p, name: e.target.value }))}
+            required
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
+          />
+          <input
+            type="text"
+            data-testid="employee-position-input"
+            placeholder={lang === 'zh' ? '职位' : 'Pozícia'}
+            value={empForm.position}
+            onChange={(e) => setEmpForm((p) => ({ ...p, position: e.target.value }))}
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
+          />
+          <input
+            type="text"
+            data-testid="employee-phone-input"
+            placeholder={lang === 'zh' ? '电话' : 'Telefón'}
+            value={empForm.phone}
+            onChange={(e) => setEmpForm((p) => ({ ...p, phone: e.target.value }))}
+            className="px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900"
+          />
+          <input
+            type="date"
+            aria-label={lang === 'zh' ? '入职日期' : 'Dátum nástupu'}
+            data-testid="employee-startdate-input"
+            value={empForm.start_date}
+            onChange={(e) => setEmpForm((p) => ({ ...p, start_date: e.target.value }))}
+            className="px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900"
+          />
+          <input
+            type="text"
+            data-testid="employee-note-input"
+            placeholder={lang === 'zh' ? '备注' : 'Poznámka'}
+            value={empForm.note}
+            onChange={(e) => setEmpForm((p) => ({ ...p, note: e.target.value }))}
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
+          />
+          <button
+            type="submit"
+            data-testid="add-employee-submit-btn"
+            disabled={creatingEmp || stores.length === 0}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
+          >
+            {creatingEmp && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{lang === 'zh' ? '添加员工' : 'Pridať'}</span>
+          </button>
+        </form>
+
+        <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+          {empLoading ? (
+            <div className="p-4 text-xs text-slate-500 text-center">{t('loading')}</div>
+          ) : employees.length === 0 ? (
+            <div className="p-4 text-xs text-slate-500 text-center">
+              {lang === 'zh' ? '暂无员工档案' : 'Žiadni zamestnanci'}
+            </div>
+          ) : (
+            employees.map((emp) => (
+              <div
+                key={emp.id}
+                data-testid={`employee-row-${emp.id}`}
+                className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs bg-white"
+              >
+                <div className="min-w-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span className="font-bold text-slate-900">{emp.name}</span>
+                  {(emp.storeName || emp.storeCode) && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-indigo-700 font-medium">
+                        {emp.storeName || `#${emp.store_id}`}
+                        {emp.storeCode ? ` (${emp.storeCode})` : ''}
+                      </span>
+                    </>
+                  )}
+                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-600">{emp.position || '-'}</span>
+                  <span className="text-slate-300">·</span>
+                  <span className="font-mono-numbers text-slate-500">{emp.phone || '-'}</span>
+                  {emp.start_date && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-mono-numbers text-slate-500">{emp.start_date}</span>
+                    </>
+                  )}
+                  {emp.note && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-slate-500 truncate max-w-[260px]">{emp.note}</span>
+                    </>
+                  )}
+                </div>
+
+                {confirmDeleteEmpId === emp.id ? (
+                  <div className="inline-flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`confirm-delete-employee-${emp.id}`}
+                      onClick={() => handleDeleteEmployee(emp.id)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                    >
+                      {t('confirm')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteEmpId(null)}
+                      className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-600"
+                    >
+                      {t('cancel')}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`delete-employee-btn-${emp.id}`}
+                    onClick={() => setConfirmDeleteEmpId(emp.id)}
+                    aria-label={`删除员工 ${emp.name}`}
+                    className="p-1.5 text-slate-400 hover:text-rose-600 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+    </div>
   );
 };

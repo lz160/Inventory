@@ -9,6 +9,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useIms } from '../../context/ImsContext';
+import { canViewCostAndMargin } from '../../core/auth/permissions';
 import { downloadImsXlsx, formatEur, formatQty } from '../../utils/imsApi';
 import {
   parseInventoryWorkbook,
@@ -32,7 +33,8 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
   onClose,
   onImported,
 }) => {
-  const { lang, t, apiCall, showToast } = useIms();
+  const { lang, t, apiCall, showToast, user } = useIms();
+  const canViewCost = canViewCostAndMargin(user);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [mode, setMode] = useState<InventoryImportMode>('upsert');
@@ -85,7 +87,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
         file.arrayBuffer(),
         apiCall<CategoryDef[]>('/api/g1/categories'),
       ]);
-      const parsed = parseInventoryWorkbook(buf, categories);
+      const parsed = parseInventoryWorkbook(buf, categories, { includeCost: canViewCost });
       setParsedRows(parsed.parsedRows);
       setValidItems(parsed.validItems);
       setParseErrorCount(parsed.errorCount);
@@ -291,7 +293,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
                       <th className="py-2 px-2.5">{t('invColCategory')}</th>
                       <th className="py-2 px-2.5 text-right">{t('invColSurplus')}</th>
                       <th className="py-2 px-2.5 text-right">Cena</th>
-                      <th className="py-2 px-2.5 text-right">Cena2</th>
+                      {canViewCost && <th className="py-2 px-2.5 text-right">Cena2</th>}
                       <th className="py-2 px-2.5 whitespace-nowrap">{t('invColStatus')}</th>
                     </tr>
                   </thead>
@@ -322,9 +324,11 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
                         <td className="py-1.5 px-2.5 text-right font-mono-numbers whitespace-nowrap">
                           {row.item?.Cena !== undefined ? formatEur(row.item.Cena) : '—'}
                         </td>
-                        <td className="py-1.5 px-2.5 text-right font-mono-numbers whitespace-nowrap">
-                          {row.item?.Cena2 !== undefined ? formatEur(row.item.Cena2) : '—'}
-                        </td>
+                        {canViewCost && (
+                          <td className="py-1.5 px-2.5 text-right font-mono-numbers whitespace-nowrap">
+                            {row.item?.Cena2 !== undefined ? formatEur(row.item.Cena2) : '—'}
+                          </td>
+                        )}
                         <td className="py-1.5 px-2.5 whitespace-nowrap">
                           {row.error ? (
                             <span className="inline-flex items-center gap-1 text-rose-700 font-medium whitespace-nowrap">

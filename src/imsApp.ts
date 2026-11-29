@@ -63,12 +63,15 @@ import {
 } from './modules/sales/repository';
 import { SalesService } from './modules/sales/service';
 import { createSalesRouter } from './modules/sales/routes';
+import { FinanceStore, getFinanceStore } from './modules/finance/store';
+import { createFinanceRouter } from './modules/finance/routes';
 
 export interface MountImsOptions {
   dbMode?: 'mssql' | 'sqlite-seed';
   sandbox?: SqliteSandbox;
   metaStore?: MetaStore;
   identityStore?: IdentityStore;
+  financeStore?: FinanceStore;
 }
 
 export function extractBearerToken(req: Request): string {
@@ -284,6 +287,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
     : new MssqlSalesRepository();
 
   const productMetadata = hostedMode ? new HostedProductMetadataStore() : sqliteMetaStore!;
+  const financeStore = options.financeStore || getFinanceStore();
   const inventoryService = new InventoryService(inventoryRepo, productMetadata);
   const stocktakeService = new StocktakeService(stocktakeRepo);
   const salesService = new SalesService(salesRepo, productMetadata);
@@ -297,7 +301,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
     next();
   };
   app.use(
-    ['/api/g1', '/api/stocktakes', '/api/sales', '/api/ims', '/api/auth', '/api/stores', '/api/users'],
+    ['/api/g1', '/api/stocktakes', '/api/sales', '/api/finance', '/api/ims', '/api/auth', '/api/stores', '/api/users'],
     attachRequestTiming
   );
 
@@ -650,6 +654,134 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       }
 
       await metaStore.deleteUser(id);
+      sendSuccess(res, { deleted: true });
+    })
+  );
+
+  // ===== Admin Employee Directory Routes (user_mgmt permission, store-agnostic) =====
+
+  app.get(
+    '/api/employees',
+    requireAuth,
+    createPermissionMiddleware('user_mgmt'),
+    asyncHandler(async (req, res) => {
+      const stores = await metaStore.listStores();
+      financeStore.syncStoresList(stores.map((s) => ({ id: s.id, storeName: s.storeName })));
+      const storeMap = new Map(stores.map((s) => [s.id, s]));
+
+      const rawStoreId = req.query.storeId !== undefined ? Number(req.query.storeId) : null;
+      let targetStoreIds: number[];
+      if (rawStoreId !== null && req.query.storeId !== '') {
+        if (!Number.isInteger(rawStoreId) || rawStoreId <= 0) {
+          throw validationError('无效的门店 ID');
+        }
+        targetStoreIds = [rawStoreId];
+      } else {
+        targetStoreIds = stores.map((s) => s.id);
+      }
+
+      const rows = financeStore.listEmployees(targetStoreIds).map((emp) => {
+        const st = storeMap.get(emp.store_id);
+        return {
+          ...emp,
+          storeName: st?.storeName || '',
+          storeCode: st?.storeCode || '',
+        };
+      });
+      sendSuccess(res, { rows });
+    })
+  );
+
+  app.post(
+    '/api/employees',
+    requireAuth,
+    createPermissionMiddleware('user_mgmt'),
+    asyncHandler(async (req, res) => {
+      const rawStoreId = req.body?.store_id ?? req.body?.storeId;
+      const storeId = Number(rawStoreId);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        throw validationError('请选择员工所属门店');
+      }
+      const store = await metaStore.getStoreById(storeId);
+      if (!store) {
+        throw notFoundError('所选门店不存在');
+      }
+      financeStore.ensureStore(store.id, store.storeName);
+
+      try {
+        const created = financeStore.createEmployee(store.id, req.body);
+        sendSuccess(
+          res,
+          {
+            ...created,
+            storeName: store.storeName,
+            storeCode: store.storeCode,
+          },
+          201
+        );
+      } catch (err: any) {
+        throw validationError(err?.message || '添加员工档案失败');
+      }
+    })
+  );
+
+  app.patch(
+    '/api/employees/:id',
+    requireAuth,
+    createPermissionMiddleware('user_mgmt'),
+    asyncHandler(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw validationError('无效的员工 ID');
+      }
+      const nextStoreRaw = req.body?.store_id ?? req.body?.storeId;
+      let validatedStoreId: number | undefined;
+      if (nextStoreRaw !== undefined) {
+        const parsedStoreId = Number(nextStoreRaw);
+        if (!Number.isInteger(parsedStoreId) || parsedStoreId <= 0) {
+          throw validationError('无效的门店 ID');
+        }
+        const store = await metaStore.getStoreById(parsedStoreId);
+        if (!store) {
+          throw notFoundError('所选门店不存在');
+        }
+        financeStore.ensureStore(store.id, store.storeName);
+        validatedStoreId = store.id;
+      }
+
+      let updated: ReturnType<typeof financeStore.updateEmployeeById> = null;
+      try {
+        updated = financeStore.updateEmployeeById(id, {
+          ...req.body,
+          ...(validatedStoreId !== undefined ? { store_id: validatedStoreId } : {}),
+        });
+      } catch (err: any) {
+        throw validationError(err?.message || '更新员工档案失败');
+      }
+      if (!updated) {
+        throw notFoundError('员工档案不存在');
+      }
+      const st = await metaStore.getStoreById(updated.store_id);
+      sendSuccess(res, {
+        ...updated,
+        storeName: st?.storeName || '',
+        storeCode: st?.storeCode || '',
+      });
+    })
+  );
+
+  app.delete(
+    '/api/employees/:id',
+    requireAuth,
+    createPermissionMiddleware('user_mgmt'),
+    asyncHandler(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw validationError('无效的员工 ID');
+      }
+      if (!financeStore.deleteEmployeeById(id)) {
+        throw notFoundError('员工档案不存在');
+      }
       sendSuccess(res, { deleted: true });
     })
   );
@@ -1034,6 +1166,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   app.use('/api/g1', requireAuth, g1PermissionGuard, requireStoreSelected, createInventoryRouter(inventoryService));
   app.use('/api/stocktakes', requireAuth, createPermissionMiddleware('stocktake'), requireStoreSelected, createStocktakeRouter(stocktakeService));
   app.use('/api/sales', requireAuth, createPermissionMiddleware('sales'), requireStoreSelected, createSalesRouter(salesService));
+  app.use('/api/finance', requireAuth, createPermissionMiddleware('finance'), requireStoreSelected, createFinanceRouter(financeStore));
 
   const requireReceivingAuth = [requireAuth, createPermissionMiddleware('receiving'), requireStoreSelected];
   if (hostedMode) app.use('/api/receiving', ...requireReceivingAuth, createReceivingRouter(), apiErrorMiddleware);
@@ -1046,15 +1179,18 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   app.use('/api/g1', apiErrorMiddleware);
   app.use('/api/stocktakes', apiErrorMiddleware);
   app.use('/api/sales', apiErrorMiddleware);
+  app.use('/api/finance', apiErrorMiddleware);
   app.use('/api/ims', apiErrorMiddleware);
   app.use('/api/auth', apiErrorMiddleware);
   app.use('/api/stores', apiErrorMiddleware);
   app.use('/api/users', apiErrorMiddleware);
+  app.use('/api/employees', apiErrorMiddleware);
 
   return {
     inventoryService,
     stocktakeService,
     salesService,
+    financeStore,
     metaStore,
     sandbox,
     requireAuth,
@@ -1065,7 +1201,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
 
 export function createTestImsApp(options: MountImsOptions = {}): Express {
   const app = express();
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '20mb' }));
   mountImsRoutes(app, options);
   return app;
 }

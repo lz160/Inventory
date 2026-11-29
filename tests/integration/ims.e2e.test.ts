@@ -1050,6 +1050,103 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
     const afterLogout = await reqJson('/api/stores', {}, tempToken);
     assert.equal(afterLogout.status, 401);
 
+    // 10b. Staff created with role defaults receives 'inventory', can read/export/edit inventory, and cannot see or overwrite Cena2 / PurchasePrice / margin
+    const createDefaultStaff = await reqJson(
+      '/api/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          username: 'invstaff01',
+          displayName: 'Inventory Staff',
+          password: 'StaffPass123!',
+          role: 'staff',
+          allStores: true,
+          isActive: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(createDefaultStaff.status, 201);
+    assert.deepEqual(createDefaultStaff.body.data.permissions, ['receiving', 'inventory', 'stocktake']);
+
+    const staffLoginRes = await reqJson(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username: 'invstaff01', password: 'StaffPass123!' }),
+      },
+      null
+    );
+    assert.equal(staffLoginRes.status, 200);
+    const staffToken = staffLoginRes.body.data.token;
+    await reqJson(
+      '/api/auth/select-store',
+      { method: 'POST', body: JSON.stringify({ storeId: 1 }) },
+      staffToken
+    );
+
+    const mgrBefore = await reqJson('/api/g1/products/1000000000001', {}, authToken);
+    assert.equal(mgrBefore.status, 200);
+    const origCena2 = mgrBefore.body.data.Cena2;
+    const origPurchasePrice = mgrBefore.body.data.PurchasePrice;
+    assert.equal(typeof origCena2, 'number');
+
+    const staffList = await reqJson('/api/g1/products?page=1&pageSize=10&sortBy=Cena2', {}, staffToken);
+    assert.equal(staffList.status, 200);
+    assert.ok(staffList.body.data.rows.length > 0);
+    for (const row of staffList.body.data.rows) {
+      assert.equal('Cena2' in row, false);
+      assert.equal('PurchasePrice' in row, false);
+    }
+
+    const staffDetail = await reqJson('/api/g1/products/1000000000001', {}, staffToken);
+    assert.equal(staffDetail.status, 200);
+    assert.equal('Cena2' in staffDetail.body.data, false);
+    assert.equal('PurchasePrice' in staffDetail.body.data, false);
+
+    const staffLow = await reqJson('/api/g1/low-stock', {}, staffToken);
+    assert.equal(staffLow.status, 200);
+    for (const row of staffLow.body.data.rows) {
+      assert.equal('Cena2' in row, false);
+      assert.equal('PurchasePrice' in row, false);
+    }
+
+    const staffExportRes = await fetch(`${baseUrl}/api/g1/export`, {
+      headers: { Authorization: `Bearer ${staffToken}` },
+    });
+    assert.equal(staffExportRes.status, 200);
+    const staffExportWb = XLSX.read(new Uint8Array(await staffExportRes.arrayBuffer()), { type: 'array' });
+    const staffExportRows = XLSX.utils.sheet_to_json<Record<string, any>>(staffExportWb.Sheets.Inventory);
+    assert.ok(staffExportRows.length > 0);
+    assert.equal('进货价(不含税)_Cena2' in staffExportRows[0], false);
+    assert.equal('净毛利(EUR)_NetMargin' in staffExportRows[0], false);
+    assert.equal('净毛利率(%)_NetMarginRate' in staffExportRows[0], false);
+
+    // Staff cannot update cost-only payload (422) and regular PATCH preserves DB cost values
+    const costOnlyReject = await reqJson(
+      '/api/g1/products/1000000000001',
+      { method: 'PATCH', body: JSON.stringify({ Cena2: 999, PurchasePrice: 888 }) },
+      staffToken
+    );
+    assert.equal(costOnlyReject.status, 422);
+
+    const staffEditRes = await reqJson(
+      '/api/g1/products/1000000000001',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ Kod: 'STAFF-CHECK', Cena2: 0, PurchasePrice: 0 }),
+      },
+      staffToken
+    );
+    assert.equal(staffEditRes.status, 200);
+    assert.equal('Cena2' in staffEditRes.body.data, false);
+    assert.equal(staffEditRes.body.data.Kod, 'STAFF-CHECK');
+
+    const mgrAfter = await reqJson('/api/g1/products/1000000000001', {}, authToken);
+    assert.equal(mgrAfter.status, 200);
+    assert.equal(mgrAfter.body.data.Cena2, origCena2);
+    assert.equal(mgrAfter.body.data.PurchasePrice, origPurchasePrice);
+
     // 11. Deleting BRAT02 succeeds; deleting last remaining store MAIN01 is blocked (422)
     const delS2 = await reqJson(`/api/stores/${s2Id}`, { method: 'DELETE' }, adminToken);
     assert.equal(delS2.status, 200);

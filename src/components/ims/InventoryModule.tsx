@@ -15,6 +15,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { useIms } from '../../context/ImsContext';
+import { canViewCostAndMargin } from '../../core/auth/permissions';
 import { downloadImsXlsx, formatEur, formatQty } from '../../utils/imsApi';
 import { getStockStatus, calculateVatMetrics } from '../../modules/inventory/validators';
 import { G1Product, LowStockRow, StockStatus } from '../../modules/inventory/types';
@@ -34,7 +35,8 @@ import { DbConnectionNotice } from './DbConnectionNotice';
 type SubTab = 'all' | 'low-stock';
 
 export const InventoryModule: React.FC = () => {
-  const { lang, t, apiCall, showToast, dbMode, dbContextReady, dbStatus, currentStore } = useIms();
+  const { lang, t, apiCall, showToast, dbMode, dbContextReady, dbStatus, currentStore, user } = useIms();
+  const canViewCost = canViewCostAndMargin(user);
   const skladBlocked = dbContextReady && dbMode === 'mssql' && !dbStatus.sklad.ok;
   const suppliersLoadedRef = useRef(false);
 
@@ -347,7 +349,7 @@ export const InventoryModule: React.FC = () => {
   const avgMarginPct =
     pageSummary.pageAvgNetMarginRate === null ? null : pageSummary.pageAvgNetMarginRate * 100;
 
-  const colCount = 8;
+  const colCount = canViewCost ? 8 : 6;
 
   if (!dbContextReady) {
     return (
@@ -471,7 +473,9 @@ export const InventoryModule: React.FC = () => {
         {subTab === 'all' ? (
           <div
             data-testid="inv-kpi-strip"
-            className="grid grid-cols-2 lg:grid-cols-4 border-b border-slate-200 bg-slate-50/40 [&>*:nth-child(odd)]:border-r [&>*:nth-child(odd)]:border-slate-200 lg:[&>*]:border-r lg:[&>*:last-child]:border-r-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(-n+2)]:border-slate-200 lg:[&>*:nth-child(-n+2)]:border-b-0"
+            className={`grid grid-cols-2 ${
+              canViewCost ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+            } border-b border-slate-200 bg-slate-50/40 [&>*:nth-child(odd)]:border-r [&>*:nth-child(odd)]:border-slate-200 lg:[&>*]:border-r lg:[&>*:last-child]:border-r-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(-n+2)]:border-slate-200 lg:[&>*:nth-child(-n+2)]:border-b-0`}
           >
             <div className="px-3.5 sm:px-4 py-3 min-w-0">
               <div className="text-[11px] font-medium text-slate-500 truncate">{t('invSummaryVisible')}</div>
@@ -501,44 +505,56 @@ export const InventoryModule: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-3.5 sm:px-4 py-3 min-w-0">
+            <div className={`px-3.5 sm:px-4 py-3 min-w-0 ${!canViewCost ? 'col-span-2 lg:col-span-1 !border-r-0' : ''}`}>
               <div className="text-[11px] font-medium text-slate-500 truncate">
-                {lang === 'zh' ? '本页库存货值 (零售 / 成本)' : 'Hodnota zásob (strana)'}
+                {canViewCost
+                  ? lang === 'zh'
+                    ? '本页库存货值 (零售 / 成本)'
+                    : 'Hodnota zásob (strana)'
+                  : lang === 'zh'
+                  ? '本页库存货值 (零售)'
+                  : 'Predajná hodnota (strana)'}
               </div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 font-mono-numbers">
                 <span className="text-base sm:text-lg font-bold text-slate-900 whitespace-nowrap">
                   {formatEur(pageSummary.pageStockValueRetail)}
                 </span>
-                <span className="text-[11px] text-slate-500 whitespace-nowrap">
-                  / {formatEur(pageSummary.pageStockValueCost)}
-                </span>
+                {canViewCost && (
+                  <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                    / {formatEur(pageSummary.pageStockValueCost)}
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="px-3.5 sm:px-4 py-3 min-w-0">
-              <div className="text-[11px] font-medium text-slate-500 truncate">{t('invSummaryAvgMargin')}</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span
-                  className={`text-base sm:text-lg font-bold font-mono-numbers ${
-                    avgMarginPct === null
-                      ? 'text-slate-400'
-                      : avgMarginPct < 10
-                      ? 'text-rose-700'
-                      : avgMarginPct < 22
-                      ? 'text-amber-700'
-                      : 'text-emerald-700'
-                  }`}
-                >
-                  {avgMarginPct === null ? '—' : `${avgMarginPct.toFixed(1)}%`}
-                </span>
-                <span className="text-[11px] text-slate-500 whitespace-nowrap">VAT 23%</span>
+            {canViewCost && (
+              <div className="px-3.5 sm:px-4 py-3 min-w-0">
+                <div className="text-[11px] font-medium text-slate-500 truncate">{t('invSummaryAvgMargin')}</div>
+                <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span
+                    className={`text-base sm:text-lg font-bold font-mono-numbers ${
+                      avgMarginPct === null
+                        ? 'text-slate-400'
+                        : avgMarginPct < 10
+                        ? 'text-rose-700'
+                        : avgMarginPct < 22
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    {avgMarginPct === null ? '—' : `${avgMarginPct.toFixed(1)}%`}
+                  </span>
+                  <span className="text-[11px] text-slate-500 whitespace-nowrap">VAT 23%</span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         ) : (
           <div
             data-testid="inv-low-kpi-strip"
-            className="grid grid-cols-2 lg:grid-cols-4 border-b border-slate-200 bg-amber-50/25 [&>*:nth-child(odd)]:border-r [&>*:nth-child(odd)]:border-slate-200 lg:[&>*]:border-r lg:[&>*:last-child]:border-r-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(-n+2)]:border-slate-200 lg:[&>*:nth-child(-n+2)]:border-b-0"
+            className={`grid grid-cols-2 ${
+              canViewCost ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+            } border-b border-slate-200 bg-amber-50/25 [&>*:nth-child(odd)]:border-r [&>*:nth-child(odd)]:border-slate-200 lg:[&>*]:border-r lg:[&>*:last-child]:border-r-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(-n+2)]:border-slate-200 lg:[&>*:nth-child(-n+2)]:border-b-0`}
           >
             <div className="px-3.5 sm:px-4 py-3 min-w-0">
               <div className="text-[11px] font-medium text-slate-500 truncate">
@@ -556,7 +572,7 @@ export const InventoryModule: React.FC = () => {
                 {formatQty(lowStockSummary.outOfStockCount)}
               </div>
             </div>
-            <div className="px-3.5 sm:px-4 py-3 min-w-0">
+            <div className={`px-3.5 sm:px-4 py-3 min-w-0 ${!canViewCost ? 'col-span-2 lg:col-span-1 !border-r-0' : ''}`}>
               <div className="text-[11px] font-medium text-slate-500 truncate">
                 {lang === 'zh' ? '累计低于警戒缺口' : 'Celkový chýbajúci počet'}
               </div>
@@ -564,14 +580,16 @@ export const InventoryModule: React.FC = () => {
                 +{formatQty(lowStockSummary.totalGapQty)}
               </div>
             </div>
-            <div className="px-3.5 sm:px-4 py-3 min-w-0">
-              <div className="text-[11px] font-medium text-slate-500 truncate">
-                {lang === 'zh' ? '估算补货成本 (按 Cena2)' : 'Odhad nákladov (Cena2)'}
+            {canViewCost && (
+              <div className="px-3.5 sm:px-4 py-3 min-w-0">
+                <div className="text-[11px] font-medium text-slate-500 truncate">
+                  {lang === 'zh' ? '估算补货成本 (按 Cena2)' : 'Odhad nákladov (Cena2)'}
+                </div>
+                <div className="mt-1 text-base sm:text-lg font-bold font-mono-numbers text-slate-900">
+                  {formatEur(lowStockSummary.estimatedRestockCost)}
+                </div>
               </div>
-              <div className="mt-1 text-base sm:text-lg font-bold font-mono-numbers text-slate-900">
-                {formatEur(lowStockSummary.estimatedRestockCost)}
-              </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -731,20 +749,24 @@ export const InventoryModule: React.FC = () => {
                       </button>
                     </th>
 
-                    <th className="py-2.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleSort('Cena2')}
-                        className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
-                      >
-                        <span>{lang === 'zh' ? '成本' : 'Náklady'}</span>
-                        <ArrowUpDown className="w-3 h-3" />
-                      </button>
-                    </th>
+                    {canViewCost && (
+                      <>
+                        <th className="py-2.5 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleSort('Cena2')}
+                            className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                          >
+                            <span>{lang === 'zh' ? '成本' : 'Náklady'}</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
 
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
-                      {t('invVatNetRate')}
-                    </th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                          {t('invVatNetRate')}
+                        </th>
+                      </>
+                    )}
 
                     <th className="py-2.5 px-3">
                       <button
@@ -857,17 +879,21 @@ export const InventoryModule: React.FC = () => {
                             </span>
                           </td>
 
-                          {/* 6. Cena2 (excl. VAT cost) */}
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                            <span className="font-mono-numbers text-slate-600">
-                              {formatEur(p.Cena2)}
-                            </span>
-                          </td>
+                          {canViewCost && (
+                            <>
+                              {/* 6. Cena2 (excl. VAT cost) */}
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <span className="font-mono-numbers text-slate-600">
+                                  {formatEur(p.Cena2)}
+                                </span>
+                              </td>
 
-                          {/* 7. Live Net Margin % & EUR */}
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            {renderMarginDisplay(p.Cena, p.Cena2)}
-                          </td>
+                              {/* 7. Live Net Margin % & EUR */}
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                {renderMarginDisplay(p.Cena, p.Cena2)}
+                              </td>
+                            </>
+                          )}
 
                           {/* 8. Category & Supplier */}
                           <td className="py-2.5 px-3 max-w-[190px]">
@@ -954,7 +980,7 @@ export const InventoryModule: React.FC = () => {
                       </div>
 
                       <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                        <div className="grid grid-cols-3 gap-2.5 font-mono-numbers min-w-0 flex-1">
+                        <div className={`grid ${canViewCost ? 'grid-cols-3' : 'grid-cols-2'} gap-2.5 font-mono-numbers min-w-0 flex-1`}>
                           <div className="min-w-0">
                             <div className="text-[10px] text-slate-400 whitespace-nowrap">
                               {lang === 'zh' ? '库存 / 警戒' : 'Zásoba'}
@@ -966,41 +992,51 @@ export const InventoryModule: React.FC = () => {
                           </div>
                           <div className="min-w-0">
                             <div className="text-[10px] text-slate-400 whitespace-nowrap">
-                              {lang === 'zh' ? '售价 / 成本' : 'Cena / Cena2'}
+                              {canViewCost
+                                ? lang === 'zh'
+                                  ? '售价 / 成本'
+                                  : 'Cena / Cena2'
+                                : lang === 'zh'
+                                ? '售价'
+                                : 'Cena'}
                             </div>
                             <div className="font-semibold text-slate-900 leading-tight">
                               <div>{formatEur(p.Cena)}</div>
-                              <div className="text-slate-400 text-[10px] font-normal">
-                                {formatEur(p.Cena2)}
-                              </div>
+                              {canViewCost && (
+                                <div className="text-slate-400 text-[10px] font-normal">
+                                  {formatEur(p.Cena2)}
+                                </div>
+                              )}
                             </div>
                           </div>
-                          <div className="min-w-0">
-                            <div className="text-[10px] text-slate-400 whitespace-nowrap">
-                              {lang === 'zh' ? '净毛利' : 'Marža'}
+                          {canViewCost && (
+                            <div className="min-w-0">
+                              <div className="text-[10px] text-slate-400 whitespace-nowrap">
+                                {lang === 'zh' ? '净毛利' : 'Marža'}
+                              </div>
+                              {!hasCostData(p.Cena2) ? (
+                                <div className="font-semibold text-rose-600 whitespace-nowrap">
+                                  error
+                                </div>
+                              ) : (
+                                <div
+                                  className={`font-semibold whitespace-nowrap ${
+                                    vat.netMarginRate === null
+                                      ? 'text-slate-400'
+                                      : vat.netMarginRate * 100 < 10
+                                      ? 'text-rose-700'
+                                      : vat.netMarginRate * 100 < 22
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {vat.netMarginRate === null
+                                    ? '—'
+                                    : `${(vat.netMarginRate * 100).toFixed(1)}%`}
+                                </div>
+                              )}
                             </div>
-                            {!hasCostData(p.Cena2) ? (
-                              <div className="font-semibold text-rose-600 whitespace-nowrap">
-                                error
-                              </div>
-                            ) : (
-                              <div
-                                className={`font-semibold whitespace-nowrap ${
-                                  vat.netMarginRate === null
-                                    ? 'text-slate-400'
-                                    : vat.netMarginRate * 100 < 10
-                                    ? 'text-rose-700'
-                                    : vat.netMarginRate * 100 < 22
-                                    ? 'text-amber-700'
-                                    : 'text-emerald-700'
-                                }`}
-                              >
-                                {vat.netMarginRate === null
-                                  ? '—'
-                                  : `${(vat.netMarginRate * 100).toFixed(1)}%`}
-                              </div>
-                            )}
-                          </div>
+                          )}
                         </div>
 
                         <button

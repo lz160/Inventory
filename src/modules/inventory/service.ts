@@ -67,8 +67,12 @@ export class InventoryService {
   }
 
   // R-INV-3
-  async createProduct(body: Record<string, any>, changedBy: string): Promise<G1Product> {
-    const payload = validateCreateProductPayload(body);
+  async createProduct(
+    body: Record<string, any>,
+    changedBy: string,
+    options: { allowCostFields?: boolean } = {}
+  ): Promise<G1Product> {
+    const payload = validateCreateProductPayload(body, undefined, options);
     const created = await this.repo.createProduct(payload, changedBy);
     if (body.category !== undefined) {
       try {
@@ -87,9 +91,14 @@ export class InventoryService {
   }
 
   // R-INV-4
-  async updateProduct(barcodeRaw: string, body: Record<string, any>, changedBy: string): Promise<G1Product> {
+  async updateProduct(
+    barcodeRaw: string,
+    body: Record<string, any>,
+    changedBy: string,
+    options: { allowCostFields?: boolean } = {}
+  ): Promise<G1Product> {
     const bc = normalizeBarcode(barcodeRaw);
-    const patch = filterEditablePatch(body);
+    const patch = filterEditablePatch(body, options);
     const { after } = await this.repo.updateProduct(bc, patch, changedBy);
     const [enriched] = await this.enrichCategoryMeta([after]);
     return enriched;
@@ -141,23 +150,30 @@ export class InventoryService {
   }
 
   // Synchronized Inventory XLSX Export
-  async exportProductsXlsx(query: ProductListQuery): Promise<Buffer> {
+  async exportProductsXlsx(
+    query: ProductListQuery,
+    options: { includeCost?: boolean } = {}
+  ): Promise<Buffer> {
     const rawRows = await this.repo.getAllMatchingForExport(query);
     const rows = await this.enrichCategoryMeta(rawRows);
-    return Buffer.from(buildInventoryExportWorkbookBytes(rows));
+    return Buffer.from(buildInventoryExportWorkbookBytes(rows, options));
   }
 
   // Standard Inventory Import Template XLSX
-  async getImportTemplateXlsx(): Promise<Buffer> {
-    return Buffer.from(buildInventoryImportTemplateBytes(await this.metaStore.listCategories()));
+  async getImportTemplateXlsx(options: { includeCost?: boolean } = {}): Promise<Buffer> {
+    return Buffer.from(
+      buildInventoryImportTemplateBytes(await this.metaStore.listCategories(), options)
+    );
   }
 
   // Batch Inventory Import (create_only | update_only | upsert) with strict 29-field whitelist
   async importProducts(
     items: InventoryImportItemInput[],
     mode: InventoryImportMode,
-    changedBy = 'system'
+    changedBy = 'system',
+    options: { allowCostFields?: boolean } = {}
   ): Promise<InventoryImportResult> {
+    const allowCostFields = options.allowCostFields !== false;
     if (!Array.isArray(items) || items.length === 0) {
       throw validationError('导入明细列表不能为空');
     }
@@ -211,7 +227,7 @@ export class InventoryService {
             if (!Number.isFinite(c) || c < 0) throw validationError('售价 (Cena) 必须为非负数字');
             patchPayload.Cena = c;
           }
-          if (raw.Cena2 !== undefined && raw.Cena2 !== null && String(raw.Cena2) !== '') {
+          if (allowCostFields && raw.Cena2 !== undefined && raw.Cena2 !== null && String(raw.Cena2) !== '') {
             const c2 = Number(raw.Cena2);
             if (!Number.isFinite(c2) || c2 < 0) throw validationError('进货价 (Cena2) 必须为非负数字');
             patchPayload.Cena2 = c2;
@@ -229,7 +245,7 @@ export class InventoryService {
 
           let didUpdate = false;
           if (Object.keys(patchPayload).length > 0) {
-            const filtered = filterEditablePatch(patchPayload);
+            const filtered = filterEditablePatch(patchPayload, { allowCostFields });
             await this.repo.updateProduct(bc, filtered, changedBy);
             didUpdate = true;
           }
@@ -249,17 +265,21 @@ export class InventoryService {
             continue;
           }
 
-          const payload = validateCreateProductPayload({
-            Barcode: bc,
-            Nazov: raw.Nazov,
-            Kod: raw.Kod,
-            Supplier: raw.Supplier,
-            Surplus: raw.Surplus,
-            Cena: raw.Cena,
-            Cena2: raw.Cena2,
-            barcode2nd: raw.barcode2nd,
-            conv2ndtobarcode: raw.conv2ndtobarcode,
-          });
+          const payload = validateCreateProductPayload(
+            {
+              Barcode: bc,
+              Nazov: raw.Nazov,
+              Kod: raw.Kod,
+              Supplier: raw.Supplier,
+              Surplus: raw.Surplus,
+              Cena: raw.Cena,
+              ...(allowCostFields ? { Cena2: raw.Cena2 } : {}),
+              barcode2nd: raw.barcode2nd,
+              conv2ndtobarcode: raw.conv2ndtobarcode,
+            },
+            undefined,
+            { allowCostFields }
+          );
           await this.repo.createProduct(payload, changedBy);
           if (resolvedCat !== undefined) {
             await this.metaStore.upsertProductMeta(bc, resolvedCat, null, changedBy);

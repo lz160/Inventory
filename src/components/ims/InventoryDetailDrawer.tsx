@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Trash2, AlertTriangle, CheckCircle2, XCircle, Lock } from 'lucide-react';
 import { useIms } from '../../context/ImsContext';
+import { canViewCostAndMargin } from '../../core/auth/permissions';
 import { formatEur, formatQty } from '../../utils/imsApi';
 import type { CategoryDef } from '../../modules/sales/category-rules';
 import type { G1Product } from '../../modules/inventory/types';
@@ -32,7 +33,8 @@ export const InventoryDetailDrawer: React.FC<InventoryDetailDrawerProps> = ({
   onSaved,
   onDeleted,
 }) => {
-  const { lang, t, apiCall, showToast } = useIms();
+  const { lang, t, apiCall, showToast, user } = useIms();
+  const canViewCost = canViewCostAndMargin(user);
   const [form, setForm] = useState<EditProductFormState | null>(null);
   const [activeSection, setActiveSection] = useState<DrawerSection>('general');
   const [saving, setSaving] = useState(false);
@@ -81,7 +83,7 @@ export const InventoryDetailDrawer: React.FC<InventoryDetailDrawerProps> = ({
     try {
       await apiCall<G1Product>(`/api/g1/products/${encodeURIComponent(product.Barcode)}`, {
         method: 'PATCH',
-        body: JSON.stringify(buildEditProductPatch(form)),
+        body: JSON.stringify(buildEditProductPatch(form, canViewCost)),
       });
 
       const nameChanged = (product.name_zh || '') !== form.name_zh.trim();
@@ -208,7 +210,16 @@ export const InventoryDetailDrawer: React.FC<InventoryDetailDrawerProps> = ({
               {(
                 [
                   ['general', lang === 'zh' ? '基础与分类' : 'Základné údaje'],
-                  ['pricing', lang === 'zh' ? '价格与 VAT 毛利' : 'Ceny a DPH'],
+                  [
+                    'pricing',
+                    canViewCost
+                      ? lang === 'zh'
+                        ? '价格与 VAT 毛利'
+                        : 'Ceny a DPH'
+                      : lang === 'zh'
+                      ? '价格设置'
+                      : 'Ceny',
+                  ],
                   ['stock', lang === 'zh' ? '库存与包装参数' : 'Zásoba a balenie'],
                 ] as const
               ).map(([secKey, secLabel]) => (
@@ -356,19 +367,21 @@ export const InventoryDetailDrawer: React.FC<InventoryDetailDrawerProps> = ({
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">
-                        {t('invColCena2')} — Cena2 (EUR, 不含税)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={form.Cena2}
-                        onChange={(e) => setForm({ ...form, Cena2: e.target.value })}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
-                    </div>
+                    {canViewCost && (
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          {t('invColCena2')} — Cena2 (EUR, 不含税)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={form.Cena2}
+                          onChange={(e) => setForm({ ...form, Cena2: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    )}
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
                         {lang === 'zh' ? '原售价 (PovCena, EUR)' : 'Pôvodná cena (PovCena)'}
@@ -382,19 +395,21 @@ export const InventoryDetailDrawer: React.FC<InventoryDetailDrawerProps> = ({
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">
-                        {lang === 'zh' ? '参考采购价 (PurchasePrice, EUR)' : 'Nákupná cena (PurchasePrice)'}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={form.PurchasePrice}
-                        onChange={(e) => setForm({ ...form, PurchasePrice: e.target.value })}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
-                    </div>
+                    {canViewCost && (
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          {lang === 'zh' ? '参考采购价 (PurchasePrice, EUR)' : 'Nákupná cena (PurchasePrice)'}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={form.PurchasePrice}
+                          onChange={(e) => setForm({ ...form, PurchasePrice: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    )}
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
                         {lang === 'zh' ? '税率档位 (DPHtype)' : 'Sadzba DPH (DPHtype)'}
@@ -423,57 +438,59 @@ export const InventoryDetailDrawer: React.FC<InventoryDetailDrawerProps> = ({
                   </div>
 
                   {/* Live VAT 23% Breakdown */}
-                  <div className="bg-slate-50 rounded-lg border border-slate-200 p-4 space-y-2">
-                    <div className="text-[11px] font-semibold text-slate-600">
-                      {t('invVatPreview')}
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                      <div>
-                        <div className="text-[11px] text-slate-500">{t('invVatNetPrice')}</div>
-                        <div className="font-mono-numbers text-sm font-bold text-slate-900 mt-0.5">
-                          {formatEur(vatPreview.netPrice)}
-                        </div>
+                  {canViewCost && (
+                    <div className="bg-slate-50 rounded-lg border border-slate-200 p-4 space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-600">
+                        {t('invVatPreview')}
                       </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500">{t('invVatGross')}</div>
-                        <div className="font-mono-numbers text-sm font-bold text-slate-900 mt-0.5">
-                          {formatEur(vatPreview.grossMarginWithVat)}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                        <div>
+                          <div className="text-[11px] text-slate-500">{t('invVatNetPrice')}</div>
+                          <div className="font-mono-numbers text-sm font-bold text-slate-900 mt-0.5">
+                            {formatEur(vatPreview.netPrice)}
+                          </div>
                         </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500">{t('invVatNetMargin')}</div>
-                        <div
-                          className={`font-mono-numbers text-sm font-bold mt-0.5 ${
-                            !hasValidCost ? 'text-rose-600' : 'text-slate-900'
-                          }`}
-                        >
-                          {!hasValidCost ? 'error' : formatEur(vatPreview.netMargin)}
+                        <div>
+                          <div className="text-[11px] text-slate-500">{t('invVatGross')}</div>
+                          <div className="font-mono-numbers text-sm font-bold text-slate-900 mt-0.5">
+                            {formatEur(vatPreview.grossMarginWithVat)}
+                          </div>
                         </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500">{t('invVatNetRate')}</div>
-                        <div
-                          className={`font-mono-numbers text-sm font-bold mt-0.5 ${
-                            !hasValidCost
-                              ? 'text-rose-600'
+                        <div>
+                          <div className="text-[11px] text-slate-500">{t('invVatNetMargin')}</div>
+                          <div
+                            className={`font-mono-numbers text-sm font-bold mt-0.5 ${
+                              !hasValidCost ? 'text-rose-600' : 'text-slate-900'
+                            }`}
+                          >
+                            {!hasValidCost ? 'error' : formatEur(vatPreview.netMargin)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-slate-500">{t('invVatNetRate')}</div>
+                          <div
+                            className={`font-mono-numbers text-sm font-bold mt-0.5 ${
+                              !hasValidCost
+                                ? 'text-rose-600'
+                                : vatPreview.netMarginRate === null
+                                ? 'text-slate-400'
+                                : vatPreview.netMarginRate * 100 < 10
+                                ? 'text-rose-700'
+                                : vatPreview.netMarginRate * 100 < 22
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {!hasValidCost
+                              ? 'error'
                               : vatPreview.netMarginRate === null
-                              ? 'text-slate-400'
-                              : vatPreview.netMarginRate * 100 < 10
-                              ? 'text-rose-700'
-                              : vatPreview.netMarginRate * 100 < 22
-                              ? 'text-amber-700'
-                              : 'text-emerald-700'
-                          }`}
-                        >
-                          {!hasValidCost
-                            ? 'error'
-                            : vatPreview.netMarginRate === null
-                            ? '—'
-                            : `${(vatPreview.netMarginRate * 100).toFixed(1)}%`}
+                              ? '—'
+                              : `${(vatPreview.netMarginRate * 100).toFixed(1)}%`}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
 

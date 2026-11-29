@@ -11,6 +11,19 @@ import {
 
 export const VAT_RATE = 1.23;
 
+export const G1_COST_FIELDS = new Set<string>(['Cena2', 'PurchasePrice']);
+
+export function redactProductCostFields<T extends Record<string, any>>(
+  product: T,
+  includeCost: boolean
+): T {
+  if (includeCost) return product;
+  const clone: Record<string, any> = { ...product };
+  delete clone.Cena2;
+  delete clone.PurchasePrice;
+  return clone as T;
+}
+
 /**
  * Stock status classification (R-INV-1 & AC-INV-03).
  * Mutually exclusive tri-state partition:
@@ -101,9 +114,14 @@ export function coerceNumber(val: unknown, fieldName: string, allowNull = false)
  * Allows negative Surplus (B-07). Enforces Barcode <= 13, Nazov <= 510.
  * Forces InstallDate = nowIso, Mnozstvo = 0 if unset, DPHtype = 1, NotNewForCloud = 1.
  */
-export function validateCreateProductPayload(body: Record<string, any>, nowIso = new Date().toISOString()): G1Product {
+export function validateCreateProductPayload(
+  body: Record<string, any>,
+  nowIso = new Date().toISOString(),
+  options: { allowCostFields?: boolean } = {}
+): G1Product {
   const Barcode = normalizeBarcode(body?.Barcode);
   const Nazov = normalizeNazov(body?.Nazov, true);
+  const allowCostFields = options.allowCostFields !== false;
 
   const defaults = getG1CreateDefaults(nowIso);
   const result: G1Product = { ...defaults };
@@ -111,6 +129,7 @@ export function validateCreateProductPayload(body: Record<string, any>, nowIso =
   const editableSet = new Set<string>(G1_EDITABLE_FIELDS as readonly string[]);
   for (const key of Object.keys(body || {})) {
     if (!editableSet.has(key)) continue;
+    if (!allowCostFields && G1_COST_FIELDS.has(key)) continue;
     const rawVal = body[key];
     if (rawVal === undefined) continue;
 
@@ -140,12 +159,17 @@ export function validateCreateProductPayload(body: Record<string, any>, nowIso =
  * Filters an update patch strictly against the 29-field whitelist (R-INV-4).
  * Rejects empty post-filter patches (e.g., trying to modify WarningAt or Barcode only) with 422.
  */
-export function filterEditablePatch(body: Record<string, any>): Record<string, any> {
+export function filterEditablePatch(
+  body: Record<string, any>,
+  options: { allowCostFields?: boolean } = {}
+): Record<string, any> {
   const editableSet = new Set<string>(G1_EDITABLE_FIELDS as readonly string[]);
+  const allowCostFields = options.allowCostFields !== false;
   const patch: Record<string, any> = {};
 
   for (const key of Object.keys(body || {})) {
     if (!editableSet.has(key)) continue;
+    if (!allowCostFields && G1_COST_FIELDS.has(key)) continue;
     const rawVal = body[key];
     if (rawVal === undefined) continue;
 

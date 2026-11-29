@@ -1,15 +1,28 @@
 import { Router } from 'express';
+import { canViewCostAndMargin } from '../../core/auth/permissions';
 import { asyncHandler, sendSuccess } from '../../core/http/envelope';
 import { InventoryService } from './service';
 import { InventoryImportMode, StockStatus } from './types';
+import { G1_COST_FIELDS, redactProductCostFields } from './validators';
 
 export function createInventoryRouter(service: InventoryService): Router {
   const router = Router();
+
+  const canReqViewCost = (req: any): boolean => canViewCostAndMargin(req?.userSession?.user);
+  const sanitizeSortByForUser = (rawSortBy: unknown, allowCost: boolean): string | undefined => {
+    if (!rawSortBy) return undefined;
+    const sortStr = String(rawSortBy);
+    if (!allowCost && G1_COST_FIELDS.has(sortStr)) {
+      return undefined;
+    }
+    return sortStr;
+  };
 
   // 1. GET /api/g1/products
   router.get(
     '/products',
     asyncHandler(async (req, res) => {
+      const allowCost = canReqViewCost(req);
       const stockVal = String(req.query.stock || '').trim();
       const stock = ['in', 'low', 'out'].includes(stockVal) ? (stockVal as StockStatus) : undefined;
       const result = await service.listProducts({
@@ -20,10 +33,13 @@ export function createInventoryRouter(service: InventoryService): Router {
         stock,
         page: req.query.page ? Number(req.query.page) : 1,
         pageSize: req.query.pageSize ? Number(req.query.pageSize) : 20,
-        sortBy: req.query.sortBy ? String(req.query.sortBy) : undefined,
+        sortBy: sanitizeSortByForUser(req.query.sortBy, allowCost),
         sortDir: req.query.sortDir ? String(req.query.sortDir) : undefined,
       });
-      sendSuccess(res, result);
+      sendSuccess(res, {
+        ...result,
+        rows: result.rows.map((row) => redactProductCostFields(row, allowCost)),
+      });
     })
   );
 
@@ -31,17 +47,21 @@ export function createInventoryRouter(service: InventoryService): Router {
   router.get(
     '/export',
     asyncHandler(async (req, res) => {
+      const allowCost = canReqViewCost(req);
       const stockVal = String(req.query.stock || '').trim();
       const stock = ['in', 'low', 'out'].includes(stockVal) ? (stockVal as StockStatus) : undefined;
-      const buf = await service.exportProductsXlsx({
-        barcode: req.query.barcode ? String(req.query.barcode) : undefined,
-        kod: req.query.kod ? String(req.query.kod) : undefined,
-        q: req.query.q ? String(req.query.q) : undefined,
-        supplier: req.query.supplier ? String(req.query.supplier) : undefined,
-        stock,
-        sortBy: req.query.sortBy ? String(req.query.sortBy) : undefined,
-        sortDir: req.query.sortDir ? String(req.query.sortDir) : undefined,
-      });
+      const buf = await service.exportProductsXlsx(
+        {
+          barcode: req.query.barcode ? String(req.query.barcode) : undefined,
+          kod: req.query.kod ? String(req.query.kod) : undefined,
+          q: req.query.q ? String(req.query.q) : undefined,
+          supplier: req.query.supplier ? String(req.query.supplier) : undefined,
+          stock,
+          sortBy: sanitizeSortByForUser(req.query.sortBy, allowCost),
+          sortDir: req.query.sortDir ? String(req.query.sortDir) : undefined,
+        },
+        { includeCost: allowCost }
+      );
       const filename = encodeURIComponent(`inventory_export_${new Date().toISOString().slice(0, 10)}.xlsx`);
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -52,8 +72,9 @@ export function createInventoryRouter(service: InventoryService): Router {
   // Download standard inventory import XLSX template
   router.get(
     '/import-template',
-    asyncHandler(async (_req, res) => {
-      const buf = await service.getImportTemplateXlsx();
+    asyncHandler(async (req, res) => {
+      const allowCost = canReqViewCost(req);
+      const buf = await service.getImportTemplateXlsx({ includeCost: allowCost });
       const filename = encodeURIComponent('inventory_import_template.xlsx');
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -65,11 +86,15 @@ export function createInventoryRouter(service: InventoryService): Router {
   router.post(
     '/import',
     asyncHandler(async (req, res) => {
+      const allowCost = canReqViewCost(req);
+      const changedBy = (req as any).userSession?.user.username ?? 'system';
       const rawMode = String(req.body?.mode || 'upsert');
       const mode: InventoryImportMode =
         rawMode === 'create_only' || rawMode === 'update_only' ? rawMode : 'upsert';
       const items = Array.isArray(req.body?.items) ? req.body.items : [];
-      const result = await service.importProducts(items, mode, 'system');
+      const result = await service.importProducts(items, mode, changedBy, {
+        allowCostFields: allowCost,
+      });
       sendSuccess(res, result);
     })
   );
@@ -78,8 +103,9 @@ export function createInventoryRouter(service: InventoryService): Router {
   router.get(
     '/products/:barcode',
     asyncHandler(async (req, res) => {
+      const allowCost = canReqViewCost(req);
       const product = await service.getProduct(req.params.barcode);
-      sendSuccess(res, product);
+      sendSuccess(res, redactProductCostFields(product, allowCost));
     })
   );
 
@@ -87,8 +113,12 @@ export function createInventoryRouter(service: InventoryService): Router {
   router.post(
     '/products',
     asyncHandler(async (req, res) => {
-      const created = await service.createProduct(req.body || {}, 'system');
-      sendSuccess(res, created, 201);
+      const allowCost = canReqViewCost(req);
+      const changedBy = (req as any).userSession?.user.username ?? 'system';
+      const created = await service.createProduct(req.body || {}, changedBy, {
+        allowCostFields: allowCost,
+      });
+      sendSuccess(res, redactProductCostFields(created, allowCost), 201);
     })
   );
 
@@ -96,8 +126,12 @@ export function createInventoryRouter(service: InventoryService): Router {
   router.patch(
     '/products/:barcode',
     asyncHandler(async (req, res) => {
-      const updated = await service.updateProduct(req.params.barcode, req.body || {}, 'system');
-      sendSuccess(res, updated);
+      const allowCost = canReqViewCost(req);
+      const changedBy = (req as any).userSession?.user.username ?? 'system';
+      const updated = await service.updateProduct(req.params.barcode, req.body || {}, changedBy, {
+        allowCostFields: allowCost,
+      });
+      sendSuccess(res, redactProductCostFields(updated, allowCost));
     })
   );
 
@@ -133,9 +167,13 @@ export function createInventoryRouter(service: InventoryService): Router {
   // 7. GET /api/g1/low-stock
   router.get(
     '/low-stock',
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req, res) => {
+      const allowCost = canReqViewCost(req);
       const result = await service.listLowStock();
-      sendSuccess(res, result);
+      sendSuccess(res, {
+        ...result,
+        rows: result.rows.map((row) => redactProductCostFields(row, allowCost)),
+      });
     })
   );
 

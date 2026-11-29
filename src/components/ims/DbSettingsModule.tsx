@@ -16,6 +16,8 @@ export const DbSettingsModule: React.FC = () => {
   const roleLabel =
     user?.role === 'admin'
       ? t('userRoleAdmin')
+      : user?.role === 'director'
+      ? t('userRoleDirector')
       : user?.role === 'manager'
       ? t('userRoleManager')
       : t('userRoleStaff');

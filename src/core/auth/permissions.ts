@@ -1,10 +1,11 @@
-export type UserRole = 'admin' | 'manager' | 'staff';
+export type UserRole = 'admin' | 'director' | 'manager' | 'staff';
 
 export type PermissionKey =
   | 'receiving'
   | 'inventory'
   | 'stocktake'
   | 'sales'
+  | 'finance'
   | 'db_settings'
   | 'user_mgmt';
 
@@ -13,11 +14,12 @@ export const ALL_PERMISSION_KEYS: readonly PermissionKey[] = [
   'inventory',
   'stocktake',
   'sales',
+  'finance',
   'db_settings',
   'user_mgmt',
 ] as const;
 
-export const ALL_USER_ROLES: readonly UserRole[] = ['admin', 'manager', 'staff'] as const;
+export const ALL_USER_ROLES: readonly UserRole[] = ['admin', 'director', 'manager', 'staff'] as const;
 
 export const ADMIN_ALLOWED_PERMISSIONS: readonly PermissionKey[] = [
   'db_settings',
@@ -26,11 +28,12 @@ export const ADMIN_ALLOWED_PERMISSIONS: readonly PermissionKey[] = [
 
 export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, readonly PermissionKey[]> = {
   admin: ['db_settings', 'user_mgmt'],
+  director: ['receiving', 'inventory', 'stocktake', 'sales', 'finance'],
   manager: ['receiving', 'inventory', 'stocktake', 'sales'],
-  staff: ['receiving', 'stocktake'],
+  staff: ['receiving', 'inventory', 'stocktake'],
 };
 
-export type PermittedWorkspace = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'settings';
+export type PermittedWorkspace = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'finance' | 'settings';
 
 export interface PermissionSubject {
   role: UserRole;
@@ -43,7 +46,7 @@ export interface StoreAccessSubject {
 }
 
 export function isValidUserRole(value: unknown): value is UserRole {
-  return value === 'admin' || value === 'manager' || value === 'staff';
+  return value === 'admin' || value === 'director' || value === 'manager' || value === 'staff';
 }
 
 export function isPermissionAllowedForRole(role: UserRole, perm: PermissionKey): boolean {
@@ -83,6 +86,12 @@ export function hasAnyPermission(
   return perms.some((perm) => subject.permissions.includes(perm));
 }
 
+export function canViewCostAndMargin(
+  subject: { role?: UserRole } | null | undefined
+): boolean {
+  return Boolean(subject && subject.role !== 'staff');
+}
+
 export function canAccessStore(subject: StoreAccessSubject | null | undefined, storeId: number): boolean {
   if (!subject || !Number.isInteger(storeId) || storeId <= 0) return false;
   if (subject.allStores) return true;
@@ -107,6 +116,7 @@ export function getFirstPermittedWorkspace(
   if (hasPermission(subject, 'inventory')) return 'inventory';
   if (hasPermission(subject, 'stocktake')) return 'stocktake';
   if (hasPermission(subject, 'sales')) return 'sales';
+  if (hasPermission(subject, 'finance')) return 'finance';
   if (hasAnyPermission(subject, ['db_settings', 'user_mgmt'])) return 'settings';
   return null;
 }
@@ -120,6 +130,7 @@ export function isWorkspacePermitted(
   if (workspace === 'inventory') return hasPermission(subject, 'inventory');
   if (workspace === 'stocktake') return hasPermission(subject, 'stocktake');
   if (workspace === 'sales') return hasPermission(subject, 'sales');
+  if (workspace === 'finance') return hasPermission(subject, 'finance');
   if (workspace === 'settings') return true;
   return false;
 }

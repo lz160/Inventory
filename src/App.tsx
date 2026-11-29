@@ -10,7 +10,7 @@ import {
   exportToAuditResultXlsx,
   isOrderCompleted,
 } from './utils/reconciliation';
-import { Sidebar, AppActiveView, AppWorkspaceTab } from './components/Sidebar';
+import { Sidebar, AppActiveView, AppWorkspaceTab, AppFinanceTab } from './components/Sidebar';
 import { OrdersTableView } from './components/OrdersTableView';
 import { ExportDropdown } from './components/ExportDropdown';
 import { QuickScanView } from './components/QuickScanView';
@@ -20,16 +20,21 @@ import { PdaListView } from './components/PdaListView';
 import { ImportModal } from './components/ImportModal';
 import { ItemDetailDrawer } from './components/ItemDetailDrawer';
 import { AuditReportView } from './components/AuditReportView';
-import { ArrowLeft, Languages, Store, Loader2, ShieldAlert, User as UserIcon } from 'lucide-react';
+import { ArrowLeft, Languages, LayoutGrid, Store, Loader2, ShieldAlert, User as UserIcon } from 'lucide-react';
 import { ImsProvider, StoreSummary, useIms } from './context/ImsContext';
 import { InventoryModule } from './components/ims/InventoryModule';
 import { StocktakeModule } from './components/ims/StocktakeModule';
 import { SalesAnalyticsModule } from './components/ims/SalesAnalyticsModule';
+import { FinanceModule } from './components/ims/finance/FinanceModule';
 import { DbSettingsModule } from './components/ims/DbSettingsModule';
 import { AdminWorkspace } from './components/ims/AdminWorkspace';
 import { StoreLoginScreen } from './components/ims/StoreLoginScreen';
 import { StoreSelectScreen } from './components/ims/StoreSelectScreen';
 import { StoreSwitchModal } from './components/ims/StoreSwitchModal';
+import {
+  ModuleSelectScreen,
+  ModuleSelectionTarget,
+} from './components/ims/ModuleSelectScreen';
 import { getFirstPermittedWorkspace, isWorkspacePermitted } from './core/auth/permissions';
 
 import { useReceivingOrders } from './modules/receiving/useReceivingOrders';
@@ -37,10 +42,25 @@ import type { ReceivingChanges, ReceivingLine, ReceivingMode } from './modules/r
 
 type WorkspaceTab = AppWorkspaceTab;
 
-function AuthenticatedWorkspace({ currentStore }: { currentStore: StoreSummary }) {
+function AuthenticatedWorkspace({
+  currentStore,
+  initialModuleSelection,
+  onBackToModuleSelect,
+}: {
+  currentStore: StoreSummary;
+  initialModuleSelection?: ModuleSelectionTarget | null;
+  onBackToModuleSelect?: () => void;
+}) {
   const { lang, toggleLang, t, user, hasPerm, registerSettingsNavigator, showToast } = useIms();
   const firstPermittedWorkspace = getFirstPermittedWorkspace(user);
-  const [workspace, setWorkspace] = useState<WorkspaceTab>(() => firstPermittedWorkspace || 'receiving');
+  const moduleDomain = initialModuleSelection?.domain;
+
+  const [workspace, setWorkspace] = useState<WorkspaceTab>(() => {
+    if (initialModuleSelection) {
+      return initialModuleSelection.workspace;
+    }
+    return firstPermittedWorkspace || 'receiving';
+  });
   const [isSwitchModalOpen, setIsSwitchModalOpen] = useState(false);
   const { orders, loadState, refresh, saveImport, removeOrder, editLine, adjustLine } =
     useReceivingOrders(currentStore.id, workspace === 'receiving' && hasPerm('receiving'));
@@ -63,7 +83,18 @@ function AuthenticatedWorkspace({ currentStore }: { currentStore: StoreSummary }
     });
   }, [registerSettingsNavigator, user]);
 
-  const [activeView, setActiveView] = useState<AppActiveView>('orders');
+  const [activeView, setActiveView] = useState<AppActiveView>(() => {
+    if (initialModuleSelection?.domain === 'warehouse' && initialModuleSelection.workspace === 'receiving') {
+      return initialModuleSelection.activeView;
+    }
+    return 'orders';
+  });
+  const [financeView, setFinanceView] = useState<AppFinanceTab>(() => {
+    if (initialModuleSelection?.domain === 'finance' && initialModuleSelection.workspace === 'finance') {
+      return initialModuleSelection.financeView;
+    }
+    return 'income';
+  });
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
   const [priceBasis, setPriceBasis] = useState<'discountPrice' | 'unitPrice' | 'unitPrice2'>('discountPrice');
@@ -286,27 +317,55 @@ function AuthenticatedWorkspace({ currentStore }: { currentStore: StoreSummary }
       {/* Top Unified Header (Fixed height, never scrolls off screen) */}
       <header className="shrink-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs">
         <div className="max-w-[1280px] mx-auto px-3 sm:px-4 lg:px-6 py-2 flex items-center justify-between gap-2">
-          {/* Left: Brand Title + Current Workspace Label */}
+          {/* Left: Brand Title + Module Domain + Current Workspace Label */}
           <div className="flex items-center gap-2 min-w-0 overflow-hidden">
             <h1 className="text-sm font-bold text-slate-900 whitespace-nowrap truncate">
               {t('appTitle')}
             </h1>
+            {moduleDomain && (
+              <>
+                <span className="text-slate-300 text-xs select-none hidden md:inline">/</span>
+                <span className="text-xs font-medium text-slate-600 whitespace-nowrap hidden md:inline">
+                  {moduleDomain === 'finance' ? t('moduleFinanceTitle') : t('moduleWarehouseTitle')}
+                </span>
+              </>
+            )}
             <span className="text-slate-300 text-xs select-none hidden sm:inline">/</span>
             <span className="text-xs font-semibold text-indigo-700 whitespace-nowrap hidden sm:inline">
               {workspace === 'receiving'
-                ? t('workspaceReceiving')
+                ? activeView === 'report'
+                  ? t('navReport')
+                  : t('workspaceReceiving')
                 : workspace === 'inventory'
                 ? t('workspaceInventory')
                 : workspace === 'stocktake'
                 ? t('workspaceStocktake')
+                : workspace === 'finance'
+                ? financeView === 'summary'
+                  ? (lang === 'zh' ? '收支总览' : t('navFinanceSummary'))
+                  : financeView === 'expense'
+                  ? (lang === 'zh' ? '支出' : t('navFinanceExpense'))
+                  : (lang === 'zh' ? '收入' : t('navFinanceIncome'))
                 : workspace === 'settings'
                 ? t('workspaceSettings')
                 : t('workspaceSales')}
             </span>
           </div>
 
-          {/* Right: User + Active Store Switcher + Bilingual Switcher */}
+          {/* Right: Module Switcher (Director) + User + Active Store Switcher + Bilingual Switcher */}
           <div className="flex items-center gap-2 shrink-0">
+            {onBackToModuleSelect && (
+              <button
+                type="button"
+                data-testid="header-back-module-select-btn"
+                onClick={onBackToModuleSelect}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap shrink-0 transition-colors"
+                title={t('moduleBackToSelect')}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('moduleBackToSelect')}</span>
+              </button>
+            )}
             {user && (
               <span
                 data-testid="header-user-badge"
@@ -360,6 +419,9 @@ function AuthenticatedWorkspace({ currentStore }: { currentStore: StoreSummary }
           {workspace === 'inventory' && hasPerm('inventory') && <InventoryModule />}
           {workspace === 'stocktake' && hasPerm('stocktake') && <StocktakeModule />}
           {workspace === 'sales' && hasPerm('sales') && <SalesAnalyticsModule />}
+          {workspace === 'finance' && hasPerm('finance') && (
+            <FinanceModule activeTab={financeView} onChangeTab={setFinanceView} />
+          )}
           {workspace === 'settings' && <DbSettingsModule />}
 
           {workspace === 'receiving' && hasPerm('receiving') && loadState === 'loading' && (
@@ -486,7 +548,11 @@ function AuthenticatedWorkspace({ currentStore }: { currentStore: StoreSummary }
         setWorkspace={setWorkspace}
         activeView={activeView}
         setActiveView={setActiveView}
+        financeView={financeView}
+        setFinanceView={setFinanceView}
         onOpenStoreSwitch={() => setIsSwitchModalOpen(true)}
+        moduleDomain={moduleDomain}
+        onBackToModuleSelect={onBackToModuleSelect}
       />
 
       {/* Modals & Drawers */}
@@ -516,6 +582,12 @@ function AuthenticatedWorkspace({ currentStore }: { currentStore: StoreSummary }
 
 function AppGate() {
   const { authReady, user, currentStore, t } = useIms();
+  const [moduleSelection, setModuleSelection] = useState<ModuleSelectionTarget | null>(null);
+
+  // Reset module selector whenever user logs in/out or switches store
+  useEffect(() => {
+    setModuleSelection(null);
+  }, [user?.id, currentStore?.id]);
 
   if (!authReady) {
     return (
@@ -536,6 +608,27 @@ function AppGate() {
 
   if (!currentStore) {
     return <StoreSelectScreen />;
+  }
+
+  // Full-screen Module Selector strictly for Director (经理) role after selecting a store
+  if (user.role === 'director') {
+    if (!moduleSelection) {
+      return (
+        <ModuleSelectScreen
+          currentStore={currentStore}
+          onSelect={setModuleSelection}
+        />
+      );
+    }
+
+    return (
+      <AuthenticatedWorkspace
+        key={`${currentStore.id}-${moduleSelection.domain}`}
+        currentStore={currentStore}
+        initialModuleSelection={moduleSelection}
+        onBackToModuleSelect={() => setModuleSelection(null)}
+      />
+    );
   }
 
   return <AuthenticatedWorkspace key={currentStore.id} currentStore={currentStore} />;

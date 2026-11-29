@@ -10,6 +10,9 @@ import {
   toBratislavaLocalDate,
   validateDateParam,
 } from '../../src/modules/sales/analytics';
+import { MetaStore } from '../../src/core/db/metaStore';
+import { SalesService } from '../../src/modules/sales/service';
+import type { G1SalesEnrichment, SalesRepository } from '../../src/modules/sales/repository';
 import { matchCategoryByName, normalizeCategoryText } from '../../src/modules/sales/category-rules';
 
 describe('M2 Sales Analytics Unit Tests', () => {
@@ -70,6 +73,44 @@ describe('M2 Sales Analytics Unit Tests', () => {
     ]);
     assert.equal(sorted[0].Barcode, 'A');
     assert.equal(sorted[1].Barcode, 'B');
+  });
+
+  it('restock only looks up sold products missing from positive stock and keeps sold-out items', async () => {
+    const product = (Barcode: string, Surplus: number): G1SalesEnrichment => ({
+      Barcode, Surplus, Nazov: Barcode, Cena: 10, Cena2: 5, WarningAt: 1,
+    });
+    const stocked = [product('in-stock', 5), product('no-sales', 20)];
+    const soldOut = product('sold-out', 0);
+    const sales = ['in-stock', 'sold-out'].map((Barcode) => ({
+      Barcode, SoldQty: 30, FallbackNazov: null, Revenue: 300,
+    }));
+    let lookedUp: string[] | undefined;
+    const repo: SalesRepository = {
+      getStockedProductsForSlowAndRestock: async () => stocked,
+      getAggregatedSalesByBarcode: async () => sales,
+      getAllG1ProductsForEnrichment: async (barcodes) => {
+        lookedUp = barcodes;
+        return new Map([[soldOut.Barcode, soldOut]]);
+      },
+      getDailyBuckets: async () => [],
+      getSummary: async () => ({ totalQty: 0, totalRevenue: 0, zeroPriceQty: 0, zeroPricePct: 0 }),
+    };
+    const meta = new MetaStore(':memory:');
+    try {
+      const service = new SalesService(repo, meta);
+      const { rows } = await service.getRestock({ days: 30, limit: 50 });
+      assert.deepEqual(lookedUp, ['sold-out']);
+      assert.deepEqual(rows.map((row) => row.Barcode), ['sold-out', 'in-stock', 'no-sales']);
+      assert.equal(rows[0].SuggestedQty, 30);
+
+      sales.length = 0;
+      lookedUp = undefined;
+      const withoutSales = await service.getRestock({ days: 30, limit: 50 });
+      assert.equal(lookedUp, undefined);
+      assert.equal(withoutSales.rows.length, 2);
+    } finally {
+      meta.close();
+    }
   });
 
   it('B-20 & §5.3: Slovak diacritics normalization and category keyword matching', () => {

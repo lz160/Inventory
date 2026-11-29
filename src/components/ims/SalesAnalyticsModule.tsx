@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Download,
   RotateCcw,
@@ -23,6 +23,7 @@ import {
 } from '../../modules/sales/types';
 
 type SalesTab = 'category' | 'top' | 'slow' | 'restock';
+type SalesApi = ReturnType<typeof useIms>['apiCall'];
 
 function getDefaultRange(): { from: string; to: string } {
   const to = new Date();
@@ -37,9 +38,66 @@ function getDefaultRange(): { from: string; to: string } {
   return { from: fmt(from), to: fmt(to) };
 }
 
+function useSalesSection<T>(apiCall: SalesApi, storeId: number | undefined, url: string, visible: boolean) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ key: string; attempt: number; data?: T; error?: string }>();
+  const key = `${storeId}:${url}`;
+  const current = result?.key === key ? result : undefined;
+  const loading = Boolean(storeId && visible && current?.attempt !== attempt);
+
+  useEffect(() => {
+    if (!loading) return;
+    const request = new AbortController();
+    apiCall<T>(url, { signal: request.signal }).then(
+      (data) => {
+        if (!request.signal.aborted) setResult({ key, attempt, data });
+      },
+      (error: unknown) => {
+        if (request.signal.aborted) return;
+        setResult((previous) => ({
+          key,
+          attempt,
+          data: previous?.key === key ? previous.data : undefined,
+          error: error instanceof Error ? error.message : '',
+        }));
+      }
+    );
+    return () => request.abort();
+  }, [apiCall, key, url, attempt, loading]);
+
+  return {
+    data: current?.data,
+    error: loading ? undefined : current?.error,
+    loading,
+    retry: () => setAttempt((previous) => previous + 1),
+  };
+}
+
+function SalesSectionStatus({
+  loading,
+  error,
+  retry,
+}: { loading: boolean; error?: string; retry: () => void }) {
+  const { lang, t } = useIms();
+  if (loading) {
+    return <p role="status" className="px-4 py-3 text-xs text-slate-500">{t('loading')}</p>;
+  }
+  if (error === undefined) return null;
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-rose-700 bg-rose-50">
+      <span>{error || (lang === 'zh' ? '加载失败' : 'Načítanie zlyhalo')}</span>
+      <button type="button" onClick={retry} className="rounded border border-rose-200 bg-white px-2.5 py-1.5 font-semibold">
+        {t('retry')}
+      </button>
+    </div>
+  );
+}
+
 export const SalesAnalyticsModule: React.FC = () => {
-  const { lang, t, apiCall, showToast, dbMode, dbContextReady, dbStatus } = useIms();
+  const { lang, t, apiCall, showToast, dbMode, dbContextReady, dbStatus, currentStore } = useIms();
   const saledataBlocked = dbContextReady && dbMode === 'mssql' && !dbStatus.saledata.ok;
+  const storeId = currentStore?.id;
+  const canLoad = dbContextReady && !saledataBlocked;
 
   const defaults = getDefaultRange();
   const [from, setFrom] = useState(defaults.from);
@@ -49,15 +107,6 @@ export const SalesAnalyticsModule: React.FC = () => {
   const [appliedSearch, setAppliedSearch] = useState('');
   const [activeTab, setActiveTab] = useState<SalesTab>('category');
   const [restockDays, setRestockDays] = useState(30);
-
-  // Data states (retained on error per §5.4 #9)
-  const [summary, setSummary] = useState<SalesSummaryResult | null>(null);
-  const [timeseries, setTimeseries] = useState<TimeseriesRow[]>([]);
-  const [byCategory, setByCategory] = useState<ByCategoryResult | null>(null);
-  const [topRows, setTopRows] = useState<SoldRow[]>([]);
-  const [slowRows, setSlowRows] = useState<SoldRow[]>([]);
-  const [restockRows, setRestockRows] = useState<RestockRow[]>([]);
-  const [loading, setLoading] = useState(false);
 
   // Auto-categorize drawer state (§5.4 #8)
   const [isAutoCatOpen, setIsAutoCatOpen] = useState(false);
@@ -71,6 +120,9 @@ export const SalesAnalyticsModule: React.FC = () => {
   const [checkedBarcodes, setCheckedBarcodes] = useState<Set<string>>(new Set());
   const [manualCategoryMap, setManualCategoryMap] = useState<Record<string, string>>({});
   const [applyingAutoCat, setApplyingAutoCat] = useState(false);
+  const [autoCatError, setAutoCatError] = useState<string>();
+  const drawerRequest = useRef<AbortController | null>(null);
+  const categoryWrite = useRef<AbortController | null>(null);
 
   const buildFilterQuery = useCallback(() => {
     const p = new URLSearchParams();
@@ -83,40 +135,41 @@ export const SalesAnalyticsModule: React.FC = () => {
     return p;
   }, [from, to, appliedSearch]);
 
-  const loadAllAnalytics = useCallback(async () => {
-    setLoading(true);
-    try {
-      const baseParams = buildFilterQuery();
-      const tsParams = new URLSearchParams(baseParams);
-      tsParams.set('granularity', granularity);
+  const dateQuery = buildFilterQuery();
+  const trendQuery = new URLSearchParams(dateQuery);
+  trendQuery.set('granularity', granularity);
+  const rankedQuery = new URLSearchParams(dateQuery);
+  rankedQuery.set('limit', '50');
+  const summarySection = useSalesSection<SalesSummaryResult>(
+    apiCall, storeId, `/api/sales/summary?${dateQuery}`, canLoad
+  );
+  const trendSection = useSalesSection<{ granularity: TimeGranularity; rows: TimeseriesRow[] }>(
+    apiCall, storeId, `/api/sales/timeseries?${trendQuery}`, canLoad
+  );
+  const categorySection = useSalesSection<ByCategoryResult>(
+    apiCall, storeId, `/api/sales/by-category?${dateQuery}`, canLoad && activeTab === 'category'
+  );
+  const topSection = useSalesSection<{ rows: SoldRow[] }>(
+    apiCall, storeId, `/api/sales/top?${rankedQuery}`, canLoad && activeTab === 'top'
+  );
+  const slowSection = useSalesSection<{ rows: SoldRow[] }>(
+    apiCall, storeId, `/api/sales/slow?${rankedQuery}`, canLoad && activeTab === 'slow'
+  );
+  const restockSection = useSalesSection<{ days: number; rows: RestockRow[] }>(
+    apiCall, storeId, `/api/sales/restock?days=${restockDays}&limit=50`, canLoad && activeTab === 'restock'
+  );
+  const tabSection = { category: categorySection, top: topSection, slow: slowSection, restock: restockSection }[activeTab];
+  const summary = summarySection.data;
+  const timeseries = trendSection.data?.rows ?? [];
+  const byCategory = categorySection.data;
+  const topRows = topSection.data?.rows ?? [];
+  const slowRows = slowSection.data?.rows ?? [];
+  const restockRows = restockSection.data?.rows ?? [];
 
-      const [sumData, tsData, catData, topData, slowData, restockData] = await Promise.all([
-        apiCall<SalesSummaryResult>(`/api/sales/summary?${baseParams.toString()}`),
-        apiCall<{ granularity: TimeGranularity; rows: TimeseriesRow[] }>(`/api/sales/timeseries?${tsParams.toString()}`),
-        apiCall<ByCategoryResult>(`/api/sales/by-category?${baseParams.toString()}`),
-        apiCall<{ rows: SoldRow[] }>(`/api/sales/top?${baseParams.toString()}&limit=50`),
-        apiCall<{ rows: SoldRow[] }>(`/api/sales/slow?${baseParams.toString()}&limit=50`),
-        apiCall<{ days: number; rows: RestockRow[] }>(`/api/sales/restock?days=${restockDays}&limit=50`),
-      ]);
-
-      setSummary(sumData);
-      setTimeseries(tsData.rows);
-      setByCategory(catData);
-      setTopRows(topData.rows);
-      setSlowRows(slowData.rows);
-      setRestockRows(restockData.rows);
-    } catch (err: any) {
-      // §5.4 #9: Toast error without wiping previously rendered data
-      showToast(err?.message || '加载销售分析数据失败', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [buildFilterQuery, granularity, restockDays, apiCall, showToast]);
-
-  useEffect(() => {
-    if (!dbContextReady || saledataBlocked) return;
-    loadAllAnalytics();
-  }, [dbContextReady, saledataBlocked, loadAllAnalytics]);
+  useEffect(() => () => {
+    drawerRequest.current?.abort();
+    categoryWrite.current?.abort();
+  }, [storeId]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,7 +186,14 @@ export const SalesAnalyticsModule: React.FC = () => {
   };
 
   const openAutoCategorizeDrawer = async () => {
+    drawerRequest.current?.abort();
+    const request = new AbortController();
+    drawerRequest.current = request;
     setIsAutoCatOpen(true);
+    setUncatData(null);
+    setCheckedBarcodes(new Set());
+    setManualCategoryMap({});
+    setAutoCatError(undefined);
     try {
       const p = buildFilterQuery();
       p.set('limit', '200');
@@ -143,9 +203,10 @@ export const SalesAnalyticsModule: React.FC = () => {
           total: number;
           withSuggestion: number;
           suggestTotal: number;
-        }>(`/api/sales/uncategorized?${p.toString()}`),
-        apiCall<CategoryDef[]>('/api/sales/categories'),
+        }>(`/api/sales/uncategorized?${p.toString()}`, { signal: request.signal }),
+        apiCall<CategoryDef[]>('/api/sales/categories', { signal: request.signal }),
       ]);
+      if (request.signal.aborted) return;
       setUncatData(data);
       setCategories(categoryList);
 
@@ -160,9 +221,14 @@ export const SalesAnalyticsModule: React.FC = () => {
       });
       setCheckedBarcodes(initialChecked);
       setManualCategoryMap(initialManual);
-    } catch (err: any) {
-      showToast(err?.message || '加载未归类商品失败', 'error');
+    } catch (error: unknown) {
+      if (!request.signal.aborted) setAutoCatError(error instanceof Error ? error.message : '');
     }
+  };
+
+  const closeAutoCategorizeDrawer = () => {
+    drawerRequest.current?.abort();
+    setIsAutoCatOpen(false);
   };
 
   const handleApplyAutoCategorize = async () => {
@@ -170,23 +236,27 @@ export const SalesAnalyticsModule: React.FC = () => {
       .map((bc) => ({ barcode: bc, category: manualCategoryMap[bc] || '' }))
       .filter((it) => it.category);
 
-    if (items.length === 0) return;
+    if (items.length === 0 || applyingAutoCat) return;
+    const request = new AbortController();
+    categoryWrite.current = request;
     setApplyingAutoCat(true);
     try {
       const res = await apiCall<{ applied: number }>('/api/sales/auto-categorize', {
         method: 'POST',
         body: JSON.stringify({ items }),
+        signal: request.signal,
       });
+      if (request.signal.aborted) return;
       showToast(
         lang === 'zh' ? `成功归类 ${res.applied} 条商品` : `Kategorizovaných ${res.applied} produktov`,
         'success'
       );
-      setIsAutoCatOpen(false);
-      loadAllAnalytics();
+      closeAutoCategorizeDrawer();
+      categorySection.retry();
     } catch (err: any) {
-      showToast(err?.message || '归类写入失败', 'error');
+      if (!request.signal.aborted) showToast(err?.message || '归类写入失败', 'error');
     } finally {
-      setApplyingAutoCat(false);
+      if (!request.signal.aborted) setApplyingAutoCat(false);
     }
   };
 
@@ -306,6 +376,7 @@ export const SalesAnalyticsModule: React.FC = () => {
       </form>
 
       {/* 3 Tabular-Nums KPI Summary Cards */}
+      <SalesSectionStatus {...summarySection} />
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <div className="text-xs font-medium text-slate-500">{t('salKpiQty')}</div>
@@ -340,11 +411,9 @@ export const SalesAnalyticsModule: React.FC = () => {
 
       {/* Timeseries Line Chart */}
       <div className="bg-white rounded-xl border border-slate-200 p-4">
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-xs font-bold text-slate-800">{t('salChartTitle')}</h3>
-          {loading && <span className="text-[11px] text-slate-400">{t('loading')}</span>}
-        </div>
-        {timeseries.length === 0 ? (
+        <h3 className="mb-2 text-xs font-bold text-slate-800">{t('salChartTitle')}</h3>
+        <SalesSectionStatus {...trendSection} />
+        {trendSection.data && (timeseries.length === 0 ? (
           <div className="h-[180px] flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg">
             {t('salChartEmpty')}
           </div>
@@ -395,7 +464,7 @@ export const SalesAnalyticsModule: React.FC = () => {
               ))}
             </svg>
           </div>
-        )}
+        ))}
       </div>
 
       {/* 4 Tabs + Content Tables */}
@@ -451,8 +520,9 @@ export const SalesAnalyticsModule: React.FC = () => {
           )}
         </div>
 
+        <SalesSectionStatus {...tabSection} />
         {/* Tab 1: By Category */}
-        {activeTab === 'category' && (
+        {activeTab === 'category' && byCategory && (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -465,7 +535,7 @@ export const SalesAnalyticsModule: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {!byCategory || byCategory.rows.length === 0 ? (
+                {byCategory.rows.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-10 text-center text-slate-500">
                       {t('noData')}
@@ -523,7 +593,7 @@ export const SalesAnalyticsModule: React.FC = () => {
         )}
 
         {/* Tab 2: Top Sales (includes VAT Margin columns) */}
-        {activeTab === 'top' && (
+        {activeTab === 'top' && topSection.data && (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -582,7 +652,7 @@ export const SalesAnalyticsModule: React.FC = () => {
         )}
 
         {/* Tab 3: Slow Moving */}
-        {activeTab === 'slow' && (
+        {activeTab === 'slow' && slowSection.data && (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -632,7 +702,7 @@ export const SalesAnalyticsModule: React.FC = () => {
         )}
 
         {/* Tab 4: Restock Suggestions */}
-        {activeTab === 'restock' && (
+        {activeTab === 'restock' && restockSection.data && (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -712,7 +782,7 @@ export const SalesAnalyticsModule: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setIsAutoCatOpen(false)}
+                onClick={closeAutoCategorizeDrawer}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
@@ -721,7 +791,11 @@ export const SalesAnalyticsModule: React.FC = () => {
 
             <div className="flex-1 overflow-y-auto p-4">
               {!uncatData ? (
-                <div className="py-12 text-center text-xs text-slate-500">{t('loading')}</div>
+                <SalesSectionStatus
+                  loading={autoCatError === undefined}
+                  error={autoCatError}
+                  retry={openAutoCategorizeDrawer}
+                />
               ) : uncatData.rows.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-500">{t('noData')}</div>
               ) : (
@@ -806,7 +880,7 @@ export const SalesAnalyticsModule: React.FC = () => {
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setIsAutoCatOpen(false)}
+                onClick={closeAutoCategorizeDrawer}
                 className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700"
               >
                 {t('cancel')}

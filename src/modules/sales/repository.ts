@@ -149,52 +149,59 @@ export class MssqlSalesRepository implements SalesRepository {
     const table = getInventoryTable();
     const map = new Map<string, G1SalesEnrichment>();
 
-    if (barcodes && barcodes.length > 0) {
-      const unique = Array.from(new Set(barcodes.map((b) => b.trim()).filter(Boolean)));
-      // Chunk into batches of 500 per §7.3 rule 8
-      for (let start = 0; start < unique.length; start += 500) {
-        const chunk = unique.slice(start, start + 500);
-        const req = pool.request();
-        const ph = chunk.map((bc, idx) => {
-          const p = `b_${idx}`;
-          req.input(p, sql.VarChar(13), bc);
-          return `@${p}`;
+    const selectProducts = `SELECT TRIM(Barcode) AS Barcode, Nazov, Cena, Cena2, Surplus, WarningAt FROM ${table}`;
+    const addProducts = (rows: G1SalesEnrichment[]) => {
+      for (const row of rows) {
+        const barcode = String(row.Barcode ?? '').trim();
+        map.set(barcode, {
+          Barcode: barcode,
+          Nazov: row.Nazov == null ? null : String(row.Nazov),
+          Cena: row.Cena == null ? null : Number(row.Cena),
+          Cena2: row.Cena2 == null ? null : Number(row.Cena2),
+          Surplus: row.Surplus == null ? null : Number(row.Surplus),
+          WarningAt: Number(row.WarningAt ?? 0) || 0,
         });
-        const res = await req.query(`
-          SELECT TRIM(Barcode) AS Barcode, Nazov, Cena, Cena2, Surplus, WarningAt
-          FROM ${table}
-          WHERE TRIM(Barcode) IN (${ph.join(', ')})
-        `);
-        for (const r of res.recordset) {
-          const bc = String(r.Barcode ?? '').trim();
-          map.set(bc, {
-            Barcode: bc,
-            Nazov: r.Nazov === null || r.Nazov === undefined ? null : String(r.Nazov),
-            Cena: r.Cena === null || r.Cena === undefined ? null : Number(r.Cena),
-            Cena2: r.Cena2 === null || r.Cena2 === undefined ? null : Number(r.Cena2),
-            Surplus: r.Surplus === null || r.Surplus === undefined ? null : Number(r.Surplus),
-            WarningAt: Number(r.WarningAt ?? 0) || 0,
-          });
-        }
       }
+    };
+
+    if (!barcodes?.length) {
+      addProducts((await pool.request().query<G1SalesEnrichment>(selectProducts)).recordset);
       return map;
     }
 
-    const res = await pool.request().query(`
-      SELECT TRIM(Barcode) AS Barcode, Nazov, Cena, Cena2, Surplus, WarningAt
-      FROM ${table}
-    `);
-    for (const r of res.recordset) {
-      const bc = String(r.Barcode ?? '').trim();
-      map.set(bc, {
-        Barcode: bc,
-        Nazov: r.Nazov === null || r.Nazov === undefined ? null : String(r.Nazov),
-        Cena: r.Cena === null || r.Cena === undefined ? null : Number(r.Cena),
-        Cena2: r.Cena2 === null || r.Cena2 === undefined ? null : Number(r.Cena2),
-        Surplus: r.Surplus === null || r.Surplus === undefined ? null : Number(r.Surplus),
-        WarningAt: Number(r.WarningAt ?? 0) || 0,
-      });
+    const unique = Array.from(new Set(barcodes.map((b) => b.trim()).filter(Boolean)));
+    const batchSize = 500;
+    if (unique.length > batchSize) {
+      try {
+        const { recordset } = await pool.request()
+          .input('barcodes', sql.NVarChar(sql.MAX), JSON.stringify(unique))
+          .query<G1SalesEnrichment>(`
+            ${selectProducts}
+            WHERE TRIM(Barcode) IN (
+              SELECT barcode FROM OPENJSON(@barcodes) WITH (barcode VARCHAR(13) '$')
+            )
+          `);
+        addProducts(recordset);
+        return map;
+      } catch (error) {
+        // SQL Server databases below compatibility level 130 cannot use OPENJSON.
+        const sqlError = error as { number?: number; message?: string };
+        if (sqlError.number !== 208 || !sqlError.message?.includes('OPENJSON')) throw error;
+      }
     }
+
+    for (let start = 0; start < unique.length; start += batchSize) {
+      const req = pool.request();
+      const params = unique.slice(start, start + batchSize).map((barcode, index) => {
+        const name = `b_${index}`;
+        req.input(name, sql.VarChar(13), barcode);
+        return `@${name}`;
+      });
+      addProducts((await req.query<G1SalesEnrichment>(
+        `${selectProducts} WHERE TRIM(Barcode) IN (${params.join(', ')})`
+      )).recordset);
+    }
+
     return map;
   }
 

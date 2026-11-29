@@ -57,7 +57,7 @@ async function startServer() {
     apiErrorMiddleware,
   } = (await import(runtimeSpecifier)) as ServerRuntime;
 
-  const { requireReceivingAuth } = mountImsRoutes(app);
+  const { requireReceivingAuth } = mountImsRoutes(app, { secureSessionCookie: isProd });
 
   // API to parse unstructured text / invoice image into 10-column template format
   app.post('/api/parse-invoice', ...requireReceivingAuth, async (req, res) => {

@@ -199,22 +199,15 @@ export class SalesService {
     ]);
 
     const salesMap = new Map(agg.map((a) => [a.Barcode, a]));
-    const g1Map = await this.repo.getAllG1ProductsForEnrichment(agg.map((a) => a.Barcode));
-
-    // Include stocked products AND sold products even if Surplus <= 0 (they need restocking too!)
-    const seen = new Set<string>();
-    const combinedProducts: G1SalesEnrichment[] = [];
-    for (const p of stocked) {
-      seen.add(p.Barcode);
-      combinedProducts.push(p);
-    }
-    for (const a of agg) {
-      if (!seen.has(a.Barcode)) {
-        const p = g1Map.get(a.Barcode);
-        if (p) {
-          seen.add(p.Barcode);
-          combinedProducts.push(p);
-        }
+    // Stocked products already carry all fields needed by the report.
+    const stockedBarcodes = new Set(stocked.map((p) => p.Barcode));
+    const soldOutsideStock = agg.map((a) => a.Barcode).filter((barcode) => !stockedBarcodes.has(barcode));
+    const combinedProducts = [...stocked];
+    if (soldOutsideStock.length) {
+      const soldProducts = await this.repo.getAllG1ProductsForEnrichment(soldOutsideStock);
+      for (const barcode of soldOutsideStock) {
+        const product = soldProducts.get(barcode);
+        if (product) combinedProducts.push(product);
       }
     }
 

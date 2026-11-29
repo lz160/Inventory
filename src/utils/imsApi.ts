@@ -10,26 +10,23 @@ export class ImsApiError extends Error {
   }
 }
 
-// Memory-only Bearer token (never persisted to localStorage or sessionStorage)
-let inMemoryAuthToken: string | null = null;
+let requestStoreId: number | null = null;
+
+export function setImsRequestStoreId(storeId: number | null): void {
+  requestStoreId = storeId;
+}
+
 let unauthorizedHandler: (() => void) | null = null;
-
-export function setImsAuthToken(token: string | null): void {
-  inMemoryAuthToken = token ? token.trim() : null;
-}
-
-export function getImsAuthToken(): string | null {
-  return inMemoryAuthToken;
-}
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
 }
 
 export function getAuthHeaders(extraHeaders?: HeadersInit): Headers {
-  const headers = new Headers(extraHeaders || {});
-  if (inMemoryAuthToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  const headers = new Headers(extraHeaders);
+  headers.set('X-IMS-Browser', '1');
+  if (requestStoreId !== null && !headers.has('X-Store-Id')) {
+    headers.set('X-Store-Id', String(requestStoreId));
   }
   return headers;
 }
@@ -73,13 +70,14 @@ export async function imsFetch<T>(url: string, options: RequestInit = {}): Promi
 
   const res = await fetch(url, {
     ...options,
+    credentials: 'same-origin',
     headers,
   });
 
   const text = await res.text();
 
-  if (res.status === 401 && !url.startsWith('/api/auth/')) {
-    inMemoryAuthToken = null;
+  if (res.status === 401 &&
+    !['/api/auth/login', '/api/auth/bootstrap', '/api/auth/status'].includes(url)) {
     unauthorizedHandler?.();
   }
 
@@ -89,10 +87,10 @@ export async function imsFetch<T>(url: string, options: RequestInit = {}): Promi
 export async function downloadImsXlsx(url: string, fallbackFilename: string): Promise<void> {
   const res = await fetch(url, {
     headers: getAuthHeaders(),
+    credentials: 'same-origin',
   });
 
   if (res.status === 401) {
-    inMemoryAuthToken = null;
     unauthorizedHandler?.();
   }
 

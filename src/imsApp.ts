@@ -1,5 +1,13 @@
 import express, { Express, Request } from 'express';
 import {
+  type BrowserSessionOptions,
+  clearBrowserSession,
+  isBrowserRequest,
+  readBrowserSession,
+  requireBrowserMutation,
+  writeBrowserSession,
+} from './core/auth/browserSession';
+import {
   MetaStore,
   type InventoryTable,
   StoreSessionInfo,
@@ -72,6 +80,7 @@ export interface MountImsOptions {
   metaStore?: MetaStore;
   identityStore?: IdentityStore;
   financeStore?: FinanceStore;
+  secureSessionCookie?: boolean;
 }
 
 export function extractBearerToken(req: Request): string {
@@ -81,12 +90,37 @@ export function extractBearerToken(req: Request): string {
   return match ? match[1].trim() : '';
 }
 
-export function createUserAuthMiddleware(metaStore: IdentityStore): express.RequestHandler {
-  return asyncHandler(async (req, _res, next) => {
-    const token = extractBearerToken(req);
-    const session = await metaStore.verifyUserSessionToken(token);
+function browserSessionOptions(secure: boolean): BrowserSessionOptions {
+  let origin: string | undefined;
+  try {
+    const configured = new URL(process.env.APP_URL || '');
+    if (configured.protocol === 'http:' || configured.protocol === 'https:') origin = configured.origin;
+  } catch {
+    // Local deployments can use the incoming request's host and protocol.
+  }
+  return { secure, origin };
+}
+
+function readRequestSession(req: Request, options: BrowserSessionOptions) {
+  const authorization = req.get('Authorization');
+  return authorization !== undefined
+    ? { token: extractBearerToken(req), source: 'bearer' as const }
+    : { token: readBrowserSession(req, options), source: 'cookie' as const };
+}
+
+export function createUserAuthMiddleware(
+  metaStore: IdentityStore,
+  browserSession = browserSessionOptions(process.env.NODE_ENV === 'production')
+): express.RequestHandler {
+  return asyncHandler(async (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    const { token, source } = readRequestSession(req, browserSession);
+    const session = token ? await metaStore.verifyUserSessionToken(token) : null;
     if (!session) {
       return next(unauthorizedError('未登录或账户会话已过期，请先登录'));
+    }
+    if (source === 'cookie' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      requireBrowserMutation(req, browserSession);
     }
     (req as any).userSession = session;
     (req as any)._authToken = token;
@@ -122,6 +156,10 @@ export function createStoreSelectedMiddleware(metaStore: IdentityStore): express
     }
     if (!session.activeStore) {
       return next(forbiddenError('请先选择要操作的门店后再继续'));
+    }
+    const expectedStore = req.get('X-Store-Id');
+    if (expectedStore !== undefined && expectedStore !== String(session.activeStore.id)) {
+      throw conflictError('当前门店已切换，请刷新页面后重试。');
     }
     const overrides = await getRequestOverrides(metaStore, session.activeStore.id);
     return runWithStoreContext(session.activeStore.id, () => next(), overrides);
@@ -292,7 +330,10 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   const stocktakeService = new StocktakeService(stocktakeRepo);
   const salesService = new SalesService(salesRepo, productMetadata);
 
-  const requireAuth = createUserAuthMiddleware(metaStore);
+  const browserSession = browserSessionOptions(
+    process.env.NODE_ENV === 'production' || options.secureSessionCookie === true
+  );
+  const requireAuth = createUserAuthMiddleware(metaStore, browserSession);
   const requireStoreSelected = createStoreSelectedMiddleware(metaStore);
   const requireAdminOnly = createAdminOnlyMiddleware();
 
@@ -307,9 +348,15 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
 
   // ===== Public Account Auth & Store Selection Routes =====
 
+  app.use('/api/auth', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+
   app.get('/api/auth/status', asyncHandler(async (req, res) => {
-    const token = extractBearerToken(req);
+    const { token, source } = readRequestSession(req, browserSession);
     const session = token ? await metaStore.verifyUserSessionToken(token) : null;
+    if (token && !session && source === 'cookie') clearBrowserSession(res, browserSession);
     sendSuccess(res, {
       initialized: (await metaStore.countUsers()) > 0,
       hasStores: (await metaStore.countStores()) > 0,
@@ -335,6 +382,8 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   app.post(
     '/api/auth/bootstrap',
     asyncHandler(async (req, res) => {
+      const browser = isBrowserRequest(req);
+      if (browser) requireBrowserMutation(req, browserSession);
       if (hostedMode || (await metaStore.countUsers()) > 0) {
         throw forbiddenError('系统已初始化管理员账户，请直接登录');
       }
@@ -367,11 +416,12 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       // Admin manages accounts, permissions, and per-store SQL settings without entering a store
       const session = await metaStore.createUserSession(adminUser.id, null);
       const availableStores = filterAccessibleStores(adminUser, await metaStore.listStores());
+      if (browser) writeBrowserSession(res, session, browserSession);
 
       sendSuccess(
         res,
         {
-          token: session.token,
+          ...(browser ? {} : { token: session.token }),
           expiresAt: session.expiresAt,
           user: adminUser,
           currentStore: null,
@@ -389,6 +439,8 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   app.post(
     '/api/auth/login',
     asyncHandler(async (req, res) => {
+      const browser = isBrowserRequest(req);
+      if (browser) requireBrowserMutation(req, browserSession);
       const username = String(req.body?.username ?? '').trim().toLowerCase();
       const password = String(req.body?.password ?? '');
       if (!username || !password) {
@@ -402,9 +454,14 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       // After login, activeStore starts null so the user picks a store on the Store Selection screen
       const session = await metaStore.createUserSession(user.id, null);
       const availableStores = filterAccessibleStores(user, await metaStore.listStores());
+      if (browser) {
+        const previousSession = readBrowserSession(req, browserSession);
+        if (previousSession) await metaStore.revokeUserSessionToken(previousSession);
+        writeBrowserSession(res, session, browserSession);
+      }
 
       sendSuccess(res, {
-        token: session.token,
+        ...(browser ? {} : { token: session.token }),
         expiresAt: session.expiresAt,
         user,
         currentStore: null,
@@ -475,8 +532,14 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   );
 
   app.post('/api/auth/logout', asyncHandler(async (req, res) => {
-    const token = extractBearerToken(req);
-    if (token) {
+    const { token, source } = readRequestSession(req, browserSession);
+    if (isBrowserRequest(req) || (source === 'cookie' && token)) {
+      requireBrowserMutation(req, browserSession);
+      const cookieToken = readBrowserSession(req, browserSession);
+      if (cookieToken && cookieToken !== token) await metaStore.revokeUserSessionToken(cookieToken);
+      if (token) await metaStore.revokeUserSessionToken(token);
+      clearBrowserSession(res, browserSession);
+    } else if (token) {
       await metaStore.revokeUserSessionToken(token);
     }
     sendSuccess(res, { loggedOut: true });
@@ -914,10 +977,10 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
               sklad: { ok: true, targetInfo: { server: 'sqlite-seed', port: 0, database: 'SKLAD' } },
               saledata: { ok: true, targetInfo: { server: 'sqlite-seed', port: 0, database: 'SaleData' } },
             }
-          : {
-              sklad: await probeMssqlTarget('sklad', { bypassCooldown }),
-              saledata: await probeMssqlTarget('saledata', { bypassCooldown }),
-            };
+          : await Promise.all([
+              probeMssqlTarget('sklad', { bypassCooldown }),
+              probeMssqlTarget('saledata', { bypassCooldown }),
+            ]).then(([sklad, saledata]) => ({ sklad, saledata }));
 
       const sanitizeTargetStatus = (st: typeof rawDbStatus.sklad) =>
         isAdmin

@@ -3,7 +3,7 @@ import { ImsLang, TRANSLATIONS, TranslationKey } from '../i18n/translations';
 import {
   ImsApiError,
   imsFetch,
-  setImsAuthToken,
+  setImsRequestStoreId,
   setUnauthorizedHandler,
 } from '../utils/imsApi';
 
@@ -109,7 +109,14 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [hasStores, setHasStores] = useState(false);
   const [user, setUser] = useState<UserSummary | null>(null);
   const [availableStores, setAvailableStores] = useState<StoreSummary[]>([]);
-  const [currentStore, setCurrentStore] = useState<StoreSummary | null>(null);
+  const [currentStore, setCurrentStoreState] = useState<StoreSummary | null>(null);
+  const setCurrentStore = useCallback((store: StoreSummary | null) => {
+    setImsRequestStoreId(store?.id ?? null);
+    setCurrentStoreState(store);
+  }, []);
+  const authStatusRequest = useRef(0);
+  const dbContextRequest = useRef(0);
+  const sessionInvalidated = useRef(false);
 
   const [dbMode, setDbMode] = useState<'mssql' | 'sqlite-seed'>('mssql');
   const [dbContextReady, setDbContextReady] = useState(false);
@@ -166,9 +173,14 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 3000);
   }, []);
 
+  const currentStoreId = currentStore?.id;
   const apiCall = useCallback(async <T,>(url: string, options: RequestInit = {}): Promise<T> => {
-    return imsFetch<T>(url, options);
-  }, []);
+    const headers = new Headers(options.headers);
+    if (currentStoreId !== undefined && !headers.has('X-Store-Id')) {
+      headers.set('X-Store-Id', String(currentStoreId));
+    }
+    return imsFetch<T>(url, { ...options, headers });
+  }, [currentStoreId]);
 
   const updateDbStatus = useCallback(
     (
@@ -192,7 +204,16 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     settingsNavigatorRef.current?.();
   }, []);
 
+  const resetDbContext = useCallback(() => {
+    dbContextRequest.current++;
+    setDbContextReady(false);
+    setCheckingDb(false);
+    setMssqlConfigured({ sklad: false, saledata: false });
+    setDbStatus({ sklad: { ok: false }, saledata: { ok: false } });
+  }, []);
+
   const refreshContext = useCallback(async (recheck = false, storeId?: number | null) => {
+    const request = ++dbContextRequest.current;
     setCheckingDb(true);
     try {
       const params = new URLSearchParams();
@@ -207,6 +228,7 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         mssqlConfigured: { sklad: boolean; saledata: boolean };
         dbStatus?: { sklad: DbTargetStatus; saledata: DbTargetStatus };
       }>(url);
+      if (request !== dbContextRequest.current) return;
       setDbMode(ctx.dbMode);
       setMssqlConfigured(ctx.mssqlConfigured);
       if (ctx.dbStatus) {
@@ -220,12 +242,15 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore context check failure
     } finally {
-      setDbContextReady(true);
-      setCheckingDb(false);
+      if (request === dbContextRequest.current) {
+        setDbContextReady(true);
+        setCheckingDb(false);
+      }
     }
   }, []);
 
   const refreshAuthStatus = useCallback(async () => {
+    const request = ++authStatusRequest.current;
     try {
       const status = await imsFetch<{
         initialized: boolean;
@@ -235,17 +260,23 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentStore: StoreSummary | null;
         availableStores: StoreSummary[];
       }>('/api/auth/status');
+      if (request !== authStatusRequest.current) return;
+      if (status.authenticated) sessionInvalidated.current = false;
+      resetDbContext();
       setInitialized(status.initialized);
       setHasStores(status.hasStores);
       setUser(status.authenticated ? status.user : null);
       setAvailableStores(status.authenticated ? status.availableStores : []);
       setCurrentStore(status.authenticated ? status.currentStore : null);
+      if (status.authenticated && (status.currentStore || status.user?.role === 'admin')) {
+        void refreshContext();
+      }
     } catch {
-      // ignore
+      // A network outage does not revoke an existing session.
     } finally {
-      setAuthReady(true);
+      if (request === authStatusRequest.current) setAuthReady(true);
     }
-  }, []);
+  }, [refreshContext, resetDbContext, setCurrentStore]);
 
   const bootstrapAccount = useCallback(
     async (input: {
@@ -256,7 +287,6 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       storeName?: string;
     }) => {
       const res = await imsFetch<{
-        token: string;
         user: UserSummary;
         currentStore: StoreSummary | null;
         availableStores: StoreSummary[];
@@ -264,24 +294,24 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         method: 'POST',
         body: JSON.stringify(input),
       });
-      setImsAuthToken(res.token);
+      authStatusRequest.current++;
+      sessionInvalidated.current = false;
       setUser(res.user);
       setAvailableStores(res.availableStores);
       setCurrentStore(res.currentStore);
       setInitialized(true);
       setHasStores(true);
-      setDbContextReady(false);
+      resetDbContext();
       if (res.currentStore || res.user.role === 'admin') {
         await refreshContext(true);
       }
     },
-    [refreshContext]
+    [refreshContext, resetDbContext, setCurrentStore]
   );
 
   const loginAccount = useCallback(
     async (input: { username: string; password: string }) => {
       const res = await imsFetch<{
-        token: string;
         user: UserSummary;
         currentStore: StoreSummary | null;
         availableStores: StoreSummary[];
@@ -289,17 +319,18 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         method: 'POST',
         body: JSON.stringify(input),
       });
-      setImsAuthToken(res.token);
+      authStatusRequest.current++;
+      sessionInvalidated.current = false;
       setUser(res.user);
       setAvailableStores(res.availableStores);
       setCurrentStore(res.currentStore);
       setInitialized(true);
-      setDbContextReady(false);
+      resetDbContext();
       if (res.user.role === 'admin') {
         await refreshContext(true);
       }
     },
-    [refreshContext]
+    [refreshContext, resetDbContext, setCurrentStore]
   );
 
   const selectStore = useCallback(
@@ -312,46 +343,52 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         method: 'POST',
         body: JSON.stringify({ storeId }),
       });
+      authStatusRequest.current++;
       setUser(res.user);
       setAvailableStores(res.availableStores);
       setCurrentStore(res.currentStore);
-      setDbContextReady(false);
+      resetDbContext();
       if (res.currentStore) {
         await refreshContext(true);
       }
     },
-    [refreshContext]
+    [refreshContext, resetDbContext, setCurrentStore]
   );
 
   const logout = useCallback(async () => {
     try {
       await imsFetch('/api/auth/logout', { method: 'POST' });
     } catch {
-      // best effort
-    } finally {
-      setImsAuthToken(null);
-      setUser(null);
-      setAvailableStores([]);
-      setCurrentStore(null);
-      setDbContextReady(false);
-      await refreshAuthStatus();
+      showToast(
+        lang === 'zh' ? '退出失败，请重试' : 'Odhlásenie zlyhalo, skúste to znova',
+        'error'
+      );
+      return;
     }
-  }, [refreshAuthStatus]);
+
+    authStatusRequest.current++;
+    setUser(null);
+    setAvailableStores([]);
+    setCurrentStore(null);
+    resetDbContext();
+  }, [lang, resetDbContext, setCurrentStore, showToast]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      if (sessionInvalidated.current) return;
+      sessionInvalidated.current = true;
       setUser(null);
       setAvailableStores([]);
       setCurrentStore(null);
-      setDbContextReady(false);
+      resetDbContext();
       showToast(
         lang === 'zh' ? '登录会话已失效，请重新登录账户' : 'Relácia vypršala, prihláste sa znova',
         'error'
       );
-      refreshAuthStatus();
+      void refreshAuthStatus();
     });
     return () => setUnauthorizedHandler(null);
-  }, [lang, refreshAuthStatus, showToast]);
+  }, [lang, refreshAuthStatus, resetDbContext, setCurrentStore, showToast]);
 
   useEffect(() => {
     refreshAuthStatus();

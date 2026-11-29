@@ -5,6 +5,8 @@ import {
   computeDueDate,
   computeExpenseAmounts,
   computeIncomeVat,
+  getFinanceDatePresetRange,
+  getIncomeTotal,
   normalizeVatRate,
 } from '../../src/modules/finance/calculations';
 import { FinanceStore } from '../../src/modules/finance/store';
@@ -18,6 +20,13 @@ test('VAT & due-date pure calculation helpers', () => {
   assert.equal(computeIncomeVat(123, 0.23), 23);
   assert.equal(computeIncomeVat(123, 0), 0);
   assert.equal(computeIncomeVat(0, 0.23), 0);
+
+  // Total income equals cash + card only (public_revenue excluded)
+  assert.equal(getIncomeTotal({ cash_amount: 500, card_amount: 730 }), 1230);
+  assert.equal(
+    getIncomeTotal({ cash_amount: 500, card_amount: 730, public_revenue: 100 } as any),
+    1230
+  );
 
   // Expense from net
   assert.deepEqual(computeExpenseAmounts({ vatRate: 0.23, netAmount: 100 }), {
@@ -36,6 +45,17 @@ test('VAT & due-date pure calculation helpers', () => {
   // Due date offset
   assert.equal(computeDueDate('2026-03-01', 14), '2026-03-15');
   assert.equal(computeDueDate('2026-03-20', 0), '2026-03-20');
+
+  // Date preset ranges (this month / this year) in Europe/Bratislava
+  const sampleDate = new Date('2026-11-29T12:00:00Z');
+  assert.deepEqual(getFinanceDatePresetRange('month', sampleDate), {
+    from: '2026-11-01',
+    to: '2026-11-29',
+  });
+  assert.deepEqual(getFinanceDatePresetRange('year', sampleDate), {
+    from: '2026-01-01',
+    to: '2026-11-29',
+  });
 });
 
 test('buildFinanceSummary aggregates income, expense, VAT, overdue payables, and HR totals accurately', () => {
@@ -137,9 +157,11 @@ test('buildFinanceSummary aggregates income, expense, VAT, overdue payables, and
     ],
   });
 
-  assert.equal(summary.kpis.totalIncome, 1330);
+  assert.equal(summary.kpis.totalIncome, 1230); // 500 + 730 (public_revenue 100 excluded)
+  assert.equal(summary.kpis.publicRevenue, 100);
   assert.equal(summary.kpis.totalExpense, 792);
-  assert.equal(summary.kpis.netBalance, 538);
+  assert.equal(summary.kpis.netBalance, 438);
+  assert.equal(summary.timeseries[0].incomeTotal, 1230);
   assert.equal(summary.kpis.outputVat, 230);
   assert.equal(summary.kpis.inputVat, 92);
   assert.equal(summary.kpis.netVatPayable, 138);

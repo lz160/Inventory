@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useIms } from '../../../context/ImsContext';
 import { downloadImsXlsx, formatEur } from '../../../utils/imsApi';
+import { getBratislavaTodayIso, getFinanceDatePresetRange } from '../../../modules/finance/calculations';
 import type { FinanceSummaryResponse } from '../../../modules/finance/types';
 
 function getTodayIso(): string {
@@ -42,6 +43,12 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
   const [to, setTo] = useState(getTodayIso);
   const [granularity, setGranularity] = useState<'day' | 'month'>('day');
   const [storeScope, setStoreScope] = useState<'current' | 'all'>('current');
+
+  const todayIso = getBratislavaTodayIso();
+  const monthRange = getFinanceDatePresetRange('month');
+  const yearRange = getFinanceDatePresetRange('year');
+  const isThisMonth = from === monthRange.from && to === monthRange.to;
+  const isThisYear = from === yearRange.from && to === yearRange.to;
 
   const [summary, setSummary] = useState<FinanceSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -115,6 +122,37 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono-numbers bg-white text-slate-900"
             />
           </label>
+
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200">
+            <button
+              type="button"
+              data-testid="summary-preset-month"
+              onClick={() => {
+                const r = getFinanceDatePresetRange('month');
+                setFrom(r.from);
+                setTo(r.to);
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${
+                isThisMonth ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {zh ? '本月' : 'Tento mesiac'}
+            </button>
+            <button
+              type="button"
+              data-testid="summary-preset-year"
+              onClick={() => {
+                const r = getFinanceDatePresetRange('year');
+                setFrom(r.from);
+                setTo(r.to);
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${
+                isThisYear && todayIso ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {zh ? '本年' : 'Tento rok'}
+            </button>
+          </div>
 
           <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200">
             <button

@@ -385,7 +385,8 @@ describe('Finance Module & Director (经理) Role E2E Integration Tests', () => 
     const sumRes = await reqJson('/api/finance/summary?from=2026-05-01&to=2026-05-31&granularity=day');
     assert.equal(sumRes.status, 200);
     const kpis = sumRes.body.data.kpis;
-    assert.equal(kpis.totalIncome, 1722); // 1200 + 276 + 246
+    assert.equal(kpis.totalIncome, 1476); // 1200 + 276 (public_revenue 246 excluded)
+    assert.equal(kpis.publicRevenue, 246);
     assert.equal(kpis.totalExpense, 1995); // 615 + 1100 + 280
     assert.equal(kpis.payrollTotal, 1100);
     assert.equal(kpis.insuranceTotal, 280);
@@ -402,6 +403,9 @@ describe('Finance Module & Director (经理) Role E2E Integration Tests', () => 
     assert.ok(wb.SheetNames.includes('收支总结'));
     assert.ok(wb.SheetNames.includes('收入明细'));
     assert.ok(wb.SheetNames.includes('支出明细'));
+    const incomeSheetRows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets['收入明细']);
+    assert.equal(incomeSheetRows[0]?.合计收入, 1476);
+    assert.equal('VAT税率' in (incomeSheetRows[0] || {}), false);
   });
 
   const paymentPdfFixtures = [

@@ -184,7 +184,6 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
         刷卡: r.card_amount,
         对公收入: r.public_revenue,
         合计收入: getIncomeTotal(r),
-        VAT税率: r.vat_rate,
         VAT税额: r.vat_amount,
         备注: r.note,
       }));

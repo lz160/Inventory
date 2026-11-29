@@ -10,7 +10,12 @@ import {
 } from 'lucide-react';
 import { useIms } from '../../../context/ImsContext';
 import { formatEur } from '../../../utils/imsApi';
-import { computeIncomeVat, getIncomeTotal, roundCurrency } from '../../../modules/finance/calculations';
+import {
+  computeIncomeVat,
+  getFinanceDatePresetRange,
+  getIncomeTotal,
+  roundCurrency,
+} from '../../../modules/finance/calculations';
 import type { IncomeRecord } from '../../../modules/finance/types';
 
 function getTodayIso(): string {
@@ -49,6 +54,11 @@ export const FinanceIncomeView: React.FC = () => {
 
   const [from, setFrom] = useState(getMonthStartIso);
   const [to, setTo] = useState(getTodayIso);
+
+  const monthRange = getFinanceDatePresetRange('month');
+  const yearRange = getFinanceDatePresetRange('year');
+  const isThisMonth = from === monthRange.from && to === monthRange.to;
+  const isThisYear = from === yearRange.from && to === yearRange.to;
 
   const [rows, setRows] = useState<IncomeRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -97,7 +107,7 @@ export const FinanceIncomeView: React.FC = () => {
       card: roundCurrency(card),
       pub: roundCurrency(pub),
       vat: roundCurrency(vat),
-      total: roundCurrency(cash + card + pub),
+      total: roundCurrency(cash + card),
     };
   }, [rows]);
 
@@ -245,6 +255,36 @@ export const FinanceIncomeView: React.FC = () => {
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono-numbers bg-white text-slate-900"
             />
           </label>
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200">
+            <button
+              type="button"
+              data-testid="income-preset-month"
+              onClick={() => {
+                const r = getFinanceDatePresetRange('month');
+                setFrom(r.from);
+                setTo(r.to);
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${
+                isThisMonth ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {zh ? '本月' : 'Tento mesiac'}
+            </button>
+            <button
+              type="button"
+              data-testid="income-preset-year"
+              onClick={() => {
+                const r = getFinanceDatePresetRange('year');
+                setFrom(r.from);
+                setTo(r.to);
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${
+                isThisYear ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {zh ? '本年' : 'Tento rok'}
+            </button>
+          </div>
           <button
             type="submit"
             className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0"
@@ -323,7 +363,6 @@ export const FinanceIncomeView: React.FC = () => {
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '刷卡收入' : 'Karta'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '对公收入' : 'Verejný príjem'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '合计收入' : 'Spolu'}</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? 'VAT 税率' : 'DPH %'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? 'VAT 税额' : 'DPH EUR'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '操作' : 'Akcie'}</th>
                 </tr>
@@ -345,9 +384,6 @@ export const FinanceIncomeView: React.FC = () => {
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-numbers font-bold text-slate-900 whitespace-nowrap">
                       {formatEur(getIncomeTotal(row))}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-numbers text-slate-500 whitespace-nowrap">
-                      {roundCurrency((row.vat_rate || 0) * 100)}%
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-numbers text-slate-700 whitespace-nowrap">
                       {formatEur(row.vat_amount)}

@@ -17,6 +17,32 @@ export function roundCurrency(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export function getBratislavaTodayIso(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Bratislava',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+export function getFinanceDatePresetRange(
+  preset: 'month' | 'year',
+  now: Date = new Date()
+): { from: string; to: string } {
+  const today = getBratislavaTodayIso(now);
+  if (preset === 'year') {
+    return {
+      from: `${today.slice(0, 4)}-01-01`,
+      to: today,
+    };
+  }
+  return {
+    from: `${today.slice(0, 7)}-01`,
+    to: today,
+  };
+}
+
 export function normalizeVatRate(raw: unknown, fallback = 0.23): number {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const num = Number(raw);
@@ -122,8 +148,8 @@ export function assertNonNegativeNumber(value: unknown, fieldLabel: string, fall
   return roundCurrency(num);
 }
 
-export function getIncomeTotal(row: Pick<IncomeRecord, 'cash_amount' | 'card_amount' | 'public_revenue'>): number {
-  return roundCurrency((row.cash_amount || 0) + (row.card_amount || 0) + (row.public_revenue || 0));
+export function getIncomeTotal(row: Pick<IncomeRecord, 'cash_amount' | 'card_amount'>): number {
+  return roundCurrency((row.cash_amount || 0) + (row.card_amount || 0));
 }
 
 export function isExpenseOverdue(row: Pick<ExpenseRecord, 'pay_status' | 'due_date'>, todayIso: string): boolean {
@@ -194,7 +220,7 @@ export function buildFinanceSummary(params: {
     const card = inc.card_amount || 0;
     const pub = inc.public_revenue || 0;
     const vat = inc.vat_amount || 0;
-    const total = cash + card + pub;
+    const total = cash + card;
 
     cashIncome += cash;
     cardIncome += card;
@@ -296,7 +322,7 @@ export function buildFinanceSummary(params: {
       sharePct: roundedTotalExpense > 0 ? roundCurrency((item.total / roundedTotalExpense) * 100) : 0,
     }));
 
-  const totalIncome = roundCurrency(cashIncome + cardIncome + publicRevenue);
+  const totalIncome = roundCurrency(cashIncome + cardIncome);
   const roundedOutputVat = roundCurrency(outputVat);
   const roundedInputVat = roundCurrency(inputVat);
 

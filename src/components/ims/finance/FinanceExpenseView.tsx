@@ -18,6 +18,7 @@ import { useIms } from '../../../context/ImsContext';
 import { formatEur } from '../../../utils/imsApi';
 import {
   computeExpenseAmounts,
+  getFinanceDatePresetRange,
   isExpenseOverdue,
   roundCurrency,
 } from '../../../modules/finance/calculations';
@@ -92,6 +93,10 @@ export const FinanceExpenseView: React.FC = () => {
   // Filters
   const [from, setFrom] = useState(getMonthStartIso);
   const [to, setTo] = useState(getTodayIso);
+  const monthRange = getFinanceDatePresetRange('month');
+  const yearRange = getFinanceDatePresetRange('year');
+  const isThisMonth = from === monthRange.from && to === monthRange.to;
+  const isThisYear = from === yearRange.from && to === yearRange.to;
   const [filterTypeId, setFilterTypeId] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -453,6 +458,36 @@ export const FinanceExpenseView: React.FC = () => {
                 onChange={(e) => setTo(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono-numbers bg-white text-slate-900"
               />
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  data-testid="expense-preset-month"
+                  onClick={() => {
+                    const r = getFinanceDatePresetRange('month');
+                    setFrom(r.from);
+                    setTo(r.to);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${
+                    isThisMonth ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {zh ? '本月' : 'Tento mesiac'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="expense-preset-year"
+                  onClick={() => {
+                    const r = getFinanceDatePresetRange('year');
+                    setFrom(r.from);
+                    setTo(r.to);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${
+                    isThisYear ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {zh ? '本年' : 'Tento rok'}
+                </button>
+              </div>
               <select
                 aria-label="支出类型筛选"
                 value={filterTypeId}

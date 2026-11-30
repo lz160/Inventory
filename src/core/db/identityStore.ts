@@ -12,5 +12,5 @@ type IdentityMethod =
 
 export type IdentityStore = {
   [K in IdentityMethod]: (...args: Parameters<MetaStore[K]>) =>
-    ReturnType<MetaStore[K]> | Promise<ReturnType<MetaStore[K]>>;
+    Awaited<ReturnType<MetaStore[K]>> | Promise<Awaited<ReturnType<MetaStore[K]>>>;
 };

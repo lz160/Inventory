@@ -31,6 +31,8 @@ export type ChangeReceivingLine = {
   operationId: string;
 } & (
   { delta: number; scan: boolean } |
+  { receiveExpected: true } |
+  { missingQty: number; version: number } |
   { changes: ReceivingChanges; version: number }
 );
 

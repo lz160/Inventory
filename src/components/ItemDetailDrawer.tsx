@@ -63,16 +63,21 @@ export const ItemDetailDrawer: React.FC<ItemDetailDrawerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs select-none">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-full overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
-          <div className="flex items-center gap-2 overflow-hidden mr-2">
+        <div className="px-4 py-3 border-b border-slate-200 flex items-start justify-between bg-slate-50 shrink-0">
+          <div className="flex min-w-0 flex-1 flex-wrap items-start gap-2 mr-2">
             <span className="font-mono text-xs font-bold px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded shrink-0">
               #{formData.seq}
             </span>
-            <h3 className="text-sm font-bold text-slate-900 truncate">
-              {formData.chineseName || formData.name}
-            </h3>
+            <div className="min-w-0 flex-1">
+              <h3 className="break-words text-sm font-bold text-slate-900">
+                {formData.chineseName || formData.name}
+              </h3>
+              {formData.chineseName && formData.name && formData.name !== formData.chineseName && (
+                <p className="mt-0.5 break-words text-xs text-slate-600">{formData.name}</p>
+              )}
+            </div>
             {/* Status Badge */}
             {status === 'matched' && (
               <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded shrink-0">
@@ -118,9 +123,9 @@ export const ItemDetailDrawer: React.FC<ItemDetailDrawerProps> = ({
               <span className="text-slate-400">货号:</span>
               <span className="font-mono font-semibold text-slate-800">{formData.itemNo || '-'}</span>
             </div>
-            <div className="flex items-center gap-1.5 truncate">
+            <div className="flex min-w-0 items-baseline gap-1.5">
               <span className="text-slate-400">供方:</span>
-              <span className="text-slate-800 font-medium">{formData.supplier || '-'}</span>
+              <span className="min-w-0 break-words text-slate-800 font-medium">{formData.supplier || '-'}</span>
             </div>
           </div>
 

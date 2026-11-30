@@ -210,14 +210,17 @@ export const ScannerBar: React.FC<ScannerBarProps> = ({
                   onClick={() => handleSelectSuggestion(item)}
                   className="px-3 py-2.5 hover:bg-indigo-50/60 cursor-pointer flex items-center justify-between gap-3 text-xs transition-colors"
                 >
-                  <div className="flex items-center gap-2.5 overflow-hidden">
+                  <div className="flex min-w-0 items-start gap-2.5">
                     <span className="font-mono text-slate-400 text-[11px] w-6 shrink-0 text-center">
                       #{item.seq}
                     </span>
-                    <div className="overflow-hidden">
-                      <div className="font-semibold text-slate-900 truncate">
+                    <div className="min-w-0 break-words">
+                      <div className="font-semibold text-slate-900">
                         {item.chineseName || item.name}
                       </div>
+                      {item.chineseName && item.name && item.name !== item.chineseName && (
+                        <div className="text-slate-600">{item.name}</div>
+                      )}
                       <div className="text-[11px] text-slate-500 font-mono-numbers">
                         条码: {item.barcode || '-'} · 货号: {item.itemNo || '-'} · 优惠价: ¥{item.discountPrice.toFixed(2)}
                       </div>
@@ -250,9 +253,9 @@ export const ScannerBar: React.FC<ScannerBarProps> = ({
 
       {lastScannedItem && !matchError && (
         <div className="mt-2 text-xs bg-indigo-50/80 border border-indigo-100 text-indigo-900 px-3 py-2 rounded-lg flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 overflow-hidden">
+          <div className="flex min-w-0 flex-wrap items-start gap-2">
             <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="font-semibold text-slate-900 truncate">
+            <span className="min-w-0 break-words font-semibold text-slate-900">
               {lastScannedItem.item.chineseName || lastScannedItem.item.name}
             </span>
             <span className="text-slate-500 font-mono text-[11px]">
@@ -301,10 +304,13 @@ export const ScannerBar: React.FC<ScannerBarProps> = ({
                   }}
                   className="p-3 hover:bg-indigo-50/60 cursor-pointer rounded-lg flex items-center justify-between gap-3 transition-colors"
                 >
-                  <div className="space-y-0.5 overflow-hidden">
-                    <div className="font-bold text-slate-900 truncate">
+                  <div className="min-w-0 space-y-0.5 break-words">
+                    <div className="font-bold text-slate-900">
                       #{item.seq} {item.chineseName || item.name}
                     </div>
+                    {item.chineseName && item.name && item.name !== item.chineseName && (
+                      <div className="text-xs text-slate-600">{item.name}</div>
+                    )}
                     <div className="text-[11px] text-slate-500 font-mono-numbers">
                       条码: {item.barcode || '-'} · 货号: {item.itemNo || '-'} · 优惠价: ¥{item.discountPrice.toFixed(2)}
                     </div>

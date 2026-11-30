@@ -12,6 +12,7 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
+if (process.env.IMS_TRUST_LOCAL_PROXY === '1') app.set('trust proxy', 'loopback');
 
 app.use(express.json({ limit: '20mb' }));
 

@@ -136,8 +136,8 @@ export const AuditReportView: React.FC<AuditReportViewProps> = ({
                     onClick={() => onNavigateToItem(item.id)}
                     className="p-2.5 rounded-lg border border-slate-100 hover:border-indigo-200 hover:bg-indigo-50/30 cursor-pointer transition-colors flex items-center justify-between text-xs"
                   >
-                    <div className="space-y-0.5">
-                      <div className="font-semibold text-slate-900 line-clamp-1">
+                    <div className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere]">
+                      <div className="font-semibold text-slate-900">
                         {item.chineseName || item.name}
                       </div>
                       <div className="text-[11px] text-slate-500 font-mono-numbers">
@@ -187,8 +187,8 @@ export const AuditReportView: React.FC<AuditReportViewProps> = ({
                     onClick={() => onNavigateToItem(item.id)}
                     className="p-2.5 rounded-lg border border-slate-100 hover:border-indigo-200 hover:bg-indigo-50/30 cursor-pointer transition-colors flex items-center justify-between text-xs"
                   >
-                    <div className="space-y-0.5">
-                      <div className="font-semibold text-slate-900 line-clamp-1">
+                    <div className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere]">
+                      <div className="font-semibold text-slate-900">
                         {item.chineseName || item.name}
                       </div>
                       <div className="text-[11px] text-slate-500 font-mono-numbers">
@@ -236,7 +236,7 @@ export const AuditReportView: React.FC<AuditReportViewProps> = ({
                 const rate = stat.expectedQty > 0 ? Math.round((stat.receivedQty / stat.expectedQty) * 100) : 0;
                 return (
                   <tr key={supplier} className="hover:bg-slate-50/50">
-                    <td className="py-2 px-3 font-semibold text-slate-900">{supplier}</td>
+                    <td className="py-2 px-3 font-semibold text-slate-900 [overflow-wrap:anywhere]">{supplier}</td>
                     <td className="py-2 px-3 text-center font-mono-numbers">{stat.itemsCount} 款</td>
                     <td className="py-2 px-3 text-right font-mono-numbers text-slate-600">{stat.expectedQty}</td>
                     <td className="py-2 px-3 text-right font-mono-numbers font-medium text-slate-900">{stat.receivedQty}</td>

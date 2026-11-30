@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 
-export type ErrorCode = 40100 | 40300 | 40404 | 40901 | 42201 | 50000 | 50101;
+export type ErrorCode = 40100 | 40300 | 40404 | 40901 | 42201 | 42900 | 50000 | 50101;
 
 export class AppError extends Error {
   public readonly httpStatus: number;

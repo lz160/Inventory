@@ -259,14 +259,21 @@ export function parseInventoryWorkbook(
   errorCount: number;
 } {
   const includeCost = options.includeCost !== false;
-  const wb = XLSX.read(data, { type: data instanceof Uint8Array ? 'array' : 'array' });
+  const maxRows = 50_001;
+  const wb = XLSX.read(data, { type: 'array', sheetRows: maxRows });
   const sheetName =
     wb.SheetNames.find((n) => n.toLowerCase() === 'inventory') || wb.SheetNames[0];
   if (!sheetName) {
     return { parsedRows: [], validItems: [], errorCount: 0 };
   }
 
-  const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[sheetName], {
+  const sheet = wb.Sheets[sheetName];
+  const bounds = sheet['!fullref'] ?? sheet['!ref'];
+  if (bounds) {
+    const range = XLSX.utils.decode_range(bounds);
+    if (range.e.r >= maxRows || range.e.c >= 80) throw new Error('库存 Excel 行或列过多，请拆分后导入。');
+  }
+  const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, {
     defval: '',
   });
 

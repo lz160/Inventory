@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   X,
   Upload,
@@ -11,10 +11,8 @@ import {
 import { useIms } from '../../context/ImsContext';
 import { canViewCostAndMargin } from '../../core/auth/permissions';
 import { downloadImsXlsx, formatEur, formatQty } from '../../utils/imsApi';
-import {
-  parseInventoryWorkbook,
-  ParsedWorkbookRow,
-} from '../../modules/inventory/excelTemplate';
+import type { ParsedWorkbookRow } from '../../modules/inventory/excelTemplate';
+import { importWorkbook } from '../../modules/excel/importWorkbook';
 import {
   InventoryImportItemInput,
   InventoryImportMode,
@@ -36,6 +34,8 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
   const { lang, t, apiCall, showToast, user } = useIms();
   const canViewCost = canViewCostAndMargin(user);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => fileRequest.current?.abort(), [isOpen]);
 
   const [mode, setMode] = useState<InventoryImportMode>('upsert');
   const [fileName, setFileName] = useState<string>('');
@@ -48,6 +48,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
   if (!isOpen) return null;
 
   const resetState = () => {
+    fileRequest.current?.abort();
     setFileName('');
     setParsedRows([]);
     setValidItems([]);
@@ -80,14 +81,18 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
 
   const handleFileChange = async (file: File | undefined) => {
     if (!file) return;
+    fileRequest.current?.abort();
+    const request = new AbortController();
+    fileRequest.current = request;
     setResult(null);
+    setParsedRows([]);
+    setValidItems([]);
+    setParseErrorCount(0);
     setFileName(file.name);
     try {
-      const [buf, categories] = await Promise.all([
-        file.arrayBuffer(),
-        apiCall<CategoryDef[]>('/api/g1/categories'),
-      ]);
-      const parsed = parseInventoryWorkbook(buf, categories, { includeCost: canViewCost });
+      const categories = await apiCall<CategoryDef[]>('/api/g1/categories', { signal: request.signal });
+      const parsed = await importWorkbook('inventory', file, { categories, includeCost: canViewCost }, request.signal);
+      request.signal.throwIfAborted();
       setParsedRows(parsed.parsedRows);
       setValidItems(parsed.validItems);
       setParseErrorCount(parsed.errorCount);
@@ -100,6 +105,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
         );
       }
     } catch (err: any) {
+      if (request.signal.aborted) return;
       showToast(
         err?.message || (lang === 'zh' ? '解析 Excel 文件失败' : 'Chyba čítania Excel súboru'),
         'error'

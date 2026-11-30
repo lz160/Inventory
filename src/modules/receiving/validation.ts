@@ -81,6 +81,12 @@ export function validateReceivingImport(value: unknown): ImportReceivingOrder {
 export function validateReceivingLineChange(value: unknown): ChangeReceivingLine {
   const body = record(value);
   const operationId = receivingId(body.operationId);
+  if (body.receiveExpected === true) return { operationId, receiveExpected: true };
+  if (body.missingQty !== undefined) {
+    const missingQty = number(body.missingQty, '缺少数量');
+    if (Number(missingQty.toFixed(6)) !== missingQty) throw validationError('缺少数量最多保留 6 位小数');
+    return { operationId, missingQty, version: receivingVersion(body.version) };
+  }
   if (body.delta !== undefined) {
     const delta = number(body.delta, '数量调整', -999999999999);
     if (delta === 0 || !Number.isInteger(delta) || (body.scan === true && delta < 0)) {

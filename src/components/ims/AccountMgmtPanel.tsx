@@ -1,3 +1,4 @@
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '../../core/auth/passwordPolicy';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Users,
@@ -550,7 +551,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                 onChange={(e) => setAddForm((p) => ({ ...p, password: e.target.value }))}
                 placeholder={t('authPasswordPlaceholder')}
                 required
-                minLength={4}
+                minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH}
                 autoComplete="new-password"
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
               />
@@ -612,7 +613,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                 value={editForm.password}
                 onChange={(e) => setEditForm((p) => ({ ...p, password: e.target.value }))}
                 placeholder="••••"
-                minLength={4}
+                minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH}
                 autoComplete="new-password"
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
               />

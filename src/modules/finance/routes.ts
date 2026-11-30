@@ -1,9 +1,10 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import * as XLSX from 'xlsx';
 import { GoogleGenAI, Type } from '@google/genai';
 import type { StoreSessionInfo, UserSessionInfo } from '../../core/db/metaStore';
 import {
   asyncHandler,
+  conflictError,
   forbiddenError,
   notFoundError,
   sendSuccess,
@@ -17,10 +18,58 @@ import {
   inferPeriodMonthFromSymbols,
   parsePaymentOrderTokens,
   parseSlovakDate,
+  paymentOrderFileMaxBytes,
   type ParsedPaymentOrderResult,
   type ParsedPaymentOrderRow,
 } from './paymentOrderParser';
 import { FinanceStore } from './store';
+
+const paymentOrderBatchMaxBytes = 7 * 1024 * 1024;
+const paymentOrderBatchMaxFiles = 8;
+let paymentOrderParseBusy = false;
+
+function exclusivePaymentOrderParse(handler: (req: Request, res: Response) => Promise<void>) {
+  return asyncHandler(async (req, res) => {
+    if (paymentOrderParseBusy) throw conflictError('正在解析另一批付款文件，请稍后重试。');
+    paymentOrderParseBusy = true;
+    try {
+      await handler(req, res);
+    } finally {
+      paymentOrderParseBusy = false;
+    }
+  });
+}
+
+function validatePaymentOrderFiles(rawFiles: unknown[]) {
+  if (!rawFiles.length || rawFiles.length > paymentOrderBatchMaxFiles) {
+    throw validationError('每次请上传 1 至 8 个付款单 PDF 或图片文件。');
+  }
+  let bytes = 0;
+  return rawFiles.map((value) => {
+    if (!value || typeof value !== 'object') throw validationError('付款文件格式无效。');
+    const item = value as { fileName?: unknown; mimeType?: unknown; dataBase64?: unknown };
+    const fileName = typeof item.fileName === 'string' ? item.fileName.trim().slice(0, 255) : '';
+    const mimeType = typeof item.mimeType === 'string' ? item.mimeType.trim().toLowerCase() : '';
+    const rawB64 = typeof item.dataBase64 === 'string'
+      ? item.dataBase64.replace(/^data:[^;]{1,100};base64,/i, '').trim()
+      : '';
+    if (!rawB64 || rawB64.length > 4 * Math.ceil(paymentOrderFileMaxBytes / 3) ||
+        rawB64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(rawB64)) {
+      throw validationError('付款文件编码无效或超过单个文件 6 MiB 的限制。');
+    }
+    const fileBytes = rawB64.length / 4 * 3 - (rawB64.endsWith('==') ? 2 : rawB64.endsWith('=') ? 1 : 0);
+    bytes += fileBytes;
+    if (fileBytes > paymentOrderFileMaxBytes || bytes > paymentOrderBatchMaxBytes) {
+      throw validationError('单个付款文件不能超过 6 MiB，每批总大小不能超过 7 MiB。');
+    }
+    const isPdf = mimeType === 'application/pdf' || mimeType === 'application/x-pdf' ||
+      /\.pdf$/i.test(fileName) || (!mimeType && !fileName);
+    if (!isPdf && mimeType && !/^image\/[a-z0-9.+-]{1,40}$/.test(mimeType)) {
+      throw validationError('请上传付款单 PDF 或图片文件。');
+    }
+    return { fileName: fileName || (isPdf ? 'payment-order.pdf' : 'payment-order-image'), mimeType, rawB64, isPdf };
+  });
+}
 
 function getTodayBratislava(): string {
   return new Intl.DateTimeFormat('sv-SE', {
@@ -100,7 +149,7 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
       const expenseTypes = financeStore.listExpenseTypes();
       const payrolls = financeStore.listPayroll({ storeIds, from, to });
       const insurancePayments = financeStore.listInsurancePayments({ storeIds, from, to });
-      const taxPayments = financeStore.listTaxPayments({ from, to });
+      const taxPayments = financeStore.listTaxPayments({ storeIds, from, to });
       const leaves = financeStore.listLeave({ storeIds, from, to });
 
       const summary = buildFinanceSummary({
@@ -139,7 +188,7 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
       const expenseTypes = financeStore.listExpenseTypes();
       const payrolls = financeStore.listPayroll({ storeIds, from, to });
       const insurancePayments = financeStore.listInsurancePayments({ storeIds, from, to });
-      const taxPayments = financeStore.listTaxPayments({ from, to });
+      const taxPayments = financeStore.listTaxPayments({ storeIds, from, to });
       const leaves = financeStore.listLeave({ storeIds, from, to });
 
       const summary = buildFinanceSummary({
@@ -512,20 +561,28 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
   // ===== Tax Payments =====
 
   router.get('/tax-payments', asyncHandler(async (req, res) => {
-    resolveContext(req);
-    sendSuccess(res, { rows: financeStore.listTaxPayments({}) });
+    const { store } = resolveContext(req);
+    sendSuccess(res, { rows: financeStore.listTaxPayments({ storeIds: [store.storeId] }) });
+  }));
+
+  router.get('/tax-payments/legacy', asyncHandler(async (req, res) => {
+    const { userSession } = resolveContext(req);
+    if (userSession.user.role !== 'director' || !userSession.user.allStores) {
+      throw forbiddenError('仅有全部门店权限的经理可以查看未归属门店的历史税款');
+    }
+    sendSuccess(res, { rows: financeStore.listLegacyTaxPayments() });
   }));
 
   router.post('/tax-payments', asyncHandler(async (req, res) => {
-    resolveContext(req);
-    const created = runValidated(() => financeStore.createTaxPayment(req.body));
+    const { store } = resolveContext(req);
+    const created = runValidated(() => financeStore.createTaxPayment(store.storeId, req.body));
     sendSuccess(res, created, 201);
   }));
 
   router.delete('/tax-payments/:id', asyncHandler(async (req, res) => {
-    resolveContext(req);
+    const { store } = resolveContext(req);
     const id = parsePositiveId(req.params.id, '税款记录 ID');
-    if (!financeStore.deleteTaxPayment(id)) throw notFoundError('税款记录不存在');
+    if (!financeStore.deleteTaxPayment(id, store.storeId)) throw notFoundError('税款记录不存在或不属于当前门店');
     sendSuccess(res, { deleted: true });
   }));
 
@@ -574,8 +631,7 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
 
   router.post(
     '/payment-order/parse',
-    asyncHandler(async (req, res) => {
-      const { store } = resolveContext(req);
+    exclusivePaymentOrderParse(async (req, res) => {
       const defaultPayStatus = req.body?.defaultPayStatus === 'unpaid' ? 'unpaid' : 'paid';
       const rawFiles = Array.isArray(req.body?.files)
         ? req.body.files
@@ -583,9 +639,11 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
         ? [req.body]
         : [];
 
-      if (rawFiles.length === 0) {
-        throw validationError('请至少上传一个付款单 PDF 或图片文件');
-      }
+      const files = validatePaymentOrderFiles(rawFiles);
+      const { store } = resolveContext(req);
+      const disconnect = new AbortController();
+      res.once('close', () => disconnect.abort());
+      const deadline = AbortSignal.any([disconnect.signal, AbortSignal.timeout(45_000)]);
 
       const employees = financeStore.listEmployees([store.storeId]);
       const insuranceCompanies = financeStore.listInsuranceCompanies();
@@ -608,26 +666,24 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
       const collectedRows: ParsedPaymentOrderRow[] = [];
       let rowCounter = 1;
 
-      for (const item of rawFiles) {
-        const fileName = String(item?.fileName || 'payment-order.pdf').trim();
-        const mimeType = String(item?.mimeType || '').toLowerCase();
-        const rawB64 = String(item?.dataBase64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
-        if (!rawB64) {
-          throw validationError(`文件 ${fileName} 内容为空`);
-        }
-
-        const isPdf = mimeType.includes('pdf') || /\.pdf$/i.test(fileName);
+      for (const { fileName, mimeType, rawB64, isPdf } of files) {
         let parsed: ParsedPaymentOrderResult | null = null;
         let warning: string | undefined;
 
-        if (isPdf) {
-          const buf = Buffer.from(rawB64, 'base64');
-          const pages = await extractPdfTokensFromBuffer(buf);
-          parsed = parsePaymentOrderTokens(pages, defaultPayStatus);
+        if (deadline.aborted) {
+          warning = '付款文件解析已取消或达到批次时限，请分批上传。';
+        } else if (isPdf) {
+          try {
+            const pages = await extractPdfTokensFromBuffer(Buffer.from(rawB64, 'base64'), deadline);
+            parsed = parsePaymentOrderTokens(pages, defaultPayStatus);
+          } catch (error) {
+            warning = error instanceof Error ? error.message : '无法读取付款 PDF，请手动填写。';
+          }
         }
 
-        // Fallback to Gemini Vision/PDF when file is image or unrecognized/scanned PDF
-        if ((!parsed || parsed.template === 'unknown' || parsed.rows.length === 0) && process.env.GEMINI_API_KEY) {
+        // Keep failed or over-limit local PDFs out of the optional cloud fallback.
+        const needsFallback = !parsed || parsed.template === 'unknown' || parsed.rows.length === 0;
+        if (!warning && !deadline.aborted && needsFallback && process.env.GEMINI_API_KEY) {
           try {
             const ai = new GoogleGenAI({
               apiKey: process.env.GEMINI_API_KEY,
@@ -655,6 +711,8 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
                 { text: prompt },
               ],
               config: {
+                abortSignal: AbortSignal.any([deadline, AbortSignal.timeout(12_000)]),
+                maxOutputTokens: 8192,
                 responseMimeType: 'application/json',
                 responseSchema: {
                   type: Type.OBJECT,
@@ -695,7 +753,7 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
                 day: '2-digit',
               }).format(new Date());
 
-              const aiRowsRaw: any[] = Array.isArray(aiData.rows) ? aiData.rows : [];
+              const aiRowsRaw: any[] = Array.isArray(aiData.rows) ? aiData.rows.slice(0, 200) : [];
               const mappedRows: ParsedPaymentOrderRow[] = aiRowsRaw
                 .filter((r) => Number(r?.amount) > 0)
                 .map((r, idx) => {
@@ -750,10 +808,10 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
                 rows: mappedRows,
               };
             }
-          } catch (aiErr: any) {
-            warning = aiErr?.message || 'AI 识别失败，请检查文件清晰度或手动填写表格';
+          } catch {
+            warning = 'AI 识别失败或超时，请检查文件清晰度或手动填写表格';
           }
-        } else if (!parsed || parsed.template === 'unknown' || parsed.rows.length === 0) {
+        } else if (!warning && needsFallback) {
           warning = isPdf
             ? '未能匹配已知 PDF 模板（可能是扫描版 PDF），请直接在下方 Excel 表格中手动填写或粘贴录入'
             : '图片格式需配合 GEMINI_API_KEY 进行识别，请改传原版银行 PDF 或直接在表格中填写';

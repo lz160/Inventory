@@ -78,6 +78,10 @@ export function hasPermission(subject: PermissionSubject | null | undefined, per
   return subject.permissions.includes(perm);
 }
 
+export function canDeleteReceivingOrder(subject: PermissionSubject | null | undefined): boolean {
+  return subject?.role === 'director' && hasPermission(subject, 'receiving');
+}
+
 export function hasAnyPermission(
   subject: PermissionSubject | null | undefined,
   perms: readonly PermissionKey[]

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import sql from 'mssql';
-import { serverError } from '../http/envelope';
+import { serverError, validationError } from '../http/envelope';
 import { isHostedSqlEnabled } from './hostedSql';
 import type { DbOverrideRow, DbOverrideTarget, InventoryTable } from './metaStore';
 
@@ -48,6 +48,39 @@ export interface MssqlPoolConfig {
   requestTimeoutMs: number;
   encrypt: boolean;
   trustServerCertificate: boolean;
+}
+
+type MssqlConfigDraft = Partial<Omit<Pick<MssqlPoolConfig,
+  'server' | 'port' | 'database' | 'user' | 'password' | 'encrypt' | 'trustServerCertificate'>, 'port'>> & {
+  port?: number | string;
+  syncPasswordFromSklad?: boolean;
+};
+
+export function resolveMssqlConfigDraft(
+  base: MssqlPoolConfig, draft: MssqlConfigDraft, sklad?: MssqlPoolConfig
+): MssqlPoolConfig {
+  const candidate = {
+    ...base,
+    server: String(draft.server ?? base.server).trim(),
+    port: draft.port === undefined || draft.port === '' ? base.port : Number(draft.port),
+    database: String(draft.database ?? base.database).trim(),
+    user: String(draft.user ?? base.user).trim(),
+    encrypt: draft.encrypt ?? base.encrypt,
+    trustServerCertificate: draft.trustServerCertificate ?? base.trustServerCertificate,
+  };
+  if (typeof candidate.encrypt !== 'boolean' || typeof candidate.trustServerCertificate !== 'boolean') {
+    throw validationError('SQL 连接的加密选项无效');
+  }
+  if (typeof draft.password === 'string' && draft.password) return { ...candidate, password: draft.password };
+
+  const source = draft.syncPasswordFromSklad ? sklad : base;
+  const sameIdentity = source && candidate.server.toLowerCase() === source.server.toLowerCase()
+    && candidate.port === source.port && candidate.user === source.user
+    && candidate.encrypt === source.encrypt && candidate.trustServerCertificate === source.trustServerCertificate;
+  if (!sameIdentity && (base.password || draft.syncPasswordFromSklad)) {
+    throw validationError('主机、端口、账号或加密选项已变更，请重新输入 SQL 密码');
+  }
+  return { ...candidate, password: source?.password ?? '' };
 }
 
 export interface SanitizedDbConfig {
@@ -229,6 +262,12 @@ export function validateCustomMssqlConfig(
     };
   }
 
+  const allowedEndpoints = process.env.IMS_SQL_ALLOWED_ENDPOINTS;
+  if (allowedEndpoints !== undefined && !allowedEndpoints.split(',').map((value) => value.trim().toLowerCase())
+    .includes(`${cfg.server.toLowerCase()}:${cfg.port}`)) {
+    return { valid: false, errorCode: 'INVALID_HOST', reason: '此 SQL 主机和端口未获部署授权', cfg };
+  }
+
   if (!cfg.database) {
     return {
       valid: false,
@@ -377,43 +416,12 @@ export async function getMssqlPool(
  */
 export async function testMssqlConnection(
   target: DbTarget,
-  draft?: Partial<{
-    server: string;
-    port: number | string;
-    database: string;
-    user: string;
-    password: string;
-    encrypt: boolean;
-    trustServerCertificate: boolean;
-    syncPasswordFromSklad: boolean;
-  }>
+  draft: MssqlConfigDraft = {}
 ): Promise<DbConnectionTestResult> {
   const startedAt = Date.now();
   const base = getEffectiveMssqlConfig(target).cfg;
-  const rawPort = draft?.port !== undefined ? Number(draft.port) : base.port;
-  const port = Number.isInteger(rawPort) ? rawPort : NaN;
-
-  let resolvedPassword = base.password;
-  if (draft?.password !== undefined && draft.password !== '') {
-    resolvedPassword = draft.password;
-  } else if (draft?.syncPasswordFromSklad) {
-    resolvedPassword = getEffectiveMssqlConfig('sklad').cfg.password;
-  }
-
-  const candidate: MssqlPoolConfig = {
-    server: (draft?.server !== undefined ? String(draft.server) : base.server).trim(),
-    port,
-    database: (draft?.database !== undefined ? String(draft.database) : base.database).trim(),
-    user: (draft?.user !== undefined ? String(draft.user) : base.user).trim(),
-    password: resolvedPassword,
-    max: 1,
-    requestTimeoutMs: 5000,
-    encrypt: draft?.encrypt !== undefined ? Boolean(draft.encrypt) : base.encrypt,
-    trustServerCertificate:
-      draft?.trustServerCertificate !== undefined
-        ? Boolean(draft.trustServerCertificate)
-        : base.trustServerCertificate,
-  };
+  const sklad = target === 'saledata' ? getEffectiveMssqlConfig('sklad').cfg : undefined;
+  const candidate = resolveMssqlConfigDraft(base, draft, sklad);
 
   const targetInfo = {
     server: candidate.server,

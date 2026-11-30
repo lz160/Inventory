@@ -1,11 +1,11 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import sql from 'mssql';
 import { filterAccessibleStores, normalizePermissions } from '../auth/permissions';
-import { conflictError, validationError } from '../http/envelope';
+import { conflictError, unauthorizedError, validationError } from '../http/envelope';
 import { getHostedIdentityPool, hostedKey } from './hostedSql';
 import type { IdentityStore } from './identityStore';
 import {
-  hashStorePassword, verifyStorePassword,
+  hashStorePassword, verifyUserPasswordHash,
   type DbOverrideRow, type DbOverrideTarget, type StoreRecord, type UserRecord,
 } from './metaStore';
 
@@ -298,32 +298,33 @@ export class SqlIdentityStore implements IdentityStore {
   }
 
   async authenticateUser(username: string, password: string) {
-    if (password.length > 128) return null;
     const pool = await getHostedIdentityPool();
     const { recordset } = await identityQuery<UserRow>(
       pool, 'SELECT * FROM dbo.users WHERE username = @username AND is_active = 1',
       { username: username.trim().toLowerCase() }
     );
     const user = recordset[0];
-    if (!user || !verifyStorePassword(password, user.password_hash)) return null;
-    return (await this.hydrate(pool, [user]))[0];
+    if (!(await verifyUserPasswordHash(password, user?.password_hash))) return null;
+    return { user: (await this.hydrate(pool, [user]))[0], passwordHash: user.password_hash };
   }
 
   async verifyUserPassword(id: number, password: string) {
     const { recordset } = await identityQuery<{ password_hash: string }>(
       await getHostedIdentityPool(), 'SELECT password_hash FROM dbo.users WHERE id = @id AND is_active = 1', { id }
     );
-    return Boolean(recordset[0] && verifyStorePassword(password, recordset[0].password_hash));
+    return verifyUserPasswordHash(password, recordset[0]?.password_hash);
   }
 
-  async createUserSession(userId: number, activeStoreId: number | null = null) {
+  async createUserSession(userId: number, activeStoreId: number | null = null, verifiedHash?: string) {
     const token = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    await identityQuery(await getHostedIdentityPool(), `
+    const { rowsAffected } = await identityQuery(await getHostedIdentityPool(), `
       DELETE FROM dbo.user_sessions WHERE expires_at <= @now;
       INSERT INTO dbo.user_sessions (token_hash, user_id, active_store_id, expires_at)
-        VALUES (@hash, @userId, @activeStoreId, @expiresAt);
-    `, { hash: tokenHash(token), userId, activeStoreId, expiresAt, now: now() });
+        SELECT @hash, id, @activeStoreId, @expiresAt FROM dbo.users WITH (UPDLOCK, HOLDLOCK)
+        WHERE id = @userId AND is_active = 1 AND (@verifiedHash IS NULL OR password_hash = @verifiedHash);
+    `, { hash: tokenHash(token), userId, activeStoreId, expiresAt, now: now(), verifiedHash: verifiedHash ?? null });
+    if (!rowsAffected[1]) throw unauthorizedError('账号或密码错误，或账号已被停用');
     return { token, expiresAt };
   }
 

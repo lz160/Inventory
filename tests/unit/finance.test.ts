@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   buildFinanceSummary,
   computeDueDate,
@@ -244,7 +248,7 @@ test('FinanceStore provisions exact 14 SQLite tables and columns from schema spe
       leave: ['id', 'employee_id', 'leave_date', 'all_day', 'start_time', 'end_time', 'leave_type', 'reason'],
       payroll: ['id', 'employee_id', 'month', 'net_wage'],
       stores: ['id', 'name', 'tax_id', 'contact', 'note'],
-      tax_payments: ['id', 'period_month', 'tax_type', 'amount', 'payment_date', 'note'],
+      tax_payments: ['id', 'store_id', 'period_month', 'tax_type', 'amount', 'payment_date', 'note'],
       users: ['id', 'username', 'password_hash', 'role', 'employee_id', 'display_name'],
       sqlite_sequence: ['name', 'seq'],
     };
@@ -258,6 +262,46 @@ test('FinanceStore provisions exact 14 SQLite tables and columns from schema spe
     }
   } finally {
     store.close();
+  }
+});
+
+test('tax migration preserves legacy records without assigning an unverified store', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'finance-tax-migration-'));
+  const dbPath = join(folder, 'legacy.sqlite');
+  try {
+    const old = new DatabaseSync(dbPath);
+    try {
+      old.exec(`
+        CREATE TABLE tax_payments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          period_month TEXT NOT NULL,
+          tax_type TEXT NOT NULL DEFAULT '',
+          amount REAL NOT NULL DEFAULT 0,
+          payment_date TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT ''
+        );
+        INSERT INTO tax_payments (id, period_month, tax_type, amount, payment_date, note)
+        VALUES (5, '2026-10', 'VAT', 325, '2026-10-16', 'Prior record');
+      `);
+    } finally {
+      old.close();
+    }
+
+    for (let pass = 0; pass < 2; pass++) {
+      const store = new FinanceStore(dbPath, false);
+      try {
+        assert.deepEqual(store.listTaxPayments({ storeIds: [1, 2] }), []);
+        assert.equal(store.deleteTaxPayment(5, 1), false);
+        assert.deepEqual(
+          store.listLegacyTaxPayments().map(({ id, amount, payment_date, note }) => [id, amount, payment_date, note]),
+          [[5, 325, '2026-10-16', 'Prior record']],
+        );
+      } finally {
+        store.close();
+      }
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });
 

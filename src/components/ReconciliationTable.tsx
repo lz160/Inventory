@@ -115,14 +115,14 @@ export const ReconciliationTable: React.FC<ReconciliationTableProps> = ({
 
                   {/* 2. 品名 */}
                   <td className="py-3 px-3">
-                    <div className="font-medium text-slate-900 line-clamp-2 max-w-[220px]" title={item.name}>
+                    <div className="font-medium text-slate-900 max-w-[220px] [overflow-wrap:anywhere]">
                       {item.name}
                     </div>
                   </td>
 
                   {/* 3. 中文 */}
                   <td className="py-3 px-3">
-                    <span className="text-slate-800 line-clamp-2 max-w-[180px]" title={item.chineseName}>
+                    <span className="block text-slate-800 max-w-[180px] [overflow-wrap:anywhere]">
                       {item.chineseName || '-'}
                     </span>
                   </td>
@@ -319,7 +319,7 @@ export const ReconciliationTable: React.FC<ReconciliationTableProps> = ({
                   </td>
 
                   {/* 12. 供应商 */}
-                  <td className="py-3 px-3 text-slate-600 max-w-[130px] truncate" title={item.supplier}>
+                  <td className="py-3 px-3 text-slate-600 max-w-[130px] [overflow-wrap:anywhere]">
                     {item.supplier || '-'}
                   </td>
 

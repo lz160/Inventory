@@ -1,7 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
+import { MAX_PASSWORD_LENGTH } from '../auth/passwordPolicy';
+import { unauthorizedError } from '../http/envelope';
 import { CATEGORY_DICTIONARY, CategoryDef } from '../../modules/sales/category-rules';
 import {
   PermissionKey,
@@ -88,6 +91,16 @@ export function verifyStorePassword(password: string, storedHash: string): boole
   const actual = crypto.scryptSync(password, salt, 64);
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
+}
+
+const scrypt = promisify(crypto.scrypt);
+
+export async function verifyUserPasswordHash(password: string, hash?: string): Promise<boolean> {
+  if (password.length > MAX_PASSWORD_LENGTH) return false;
+  const stored = /^scrypt\$([a-f0-9]{32})\$([a-f0-9]{128})$/.exec(hash ?? '');
+  const actual = await scrypt(password, stored?.[1] ?? '0'.repeat(32), 64) as Buffer;
+  const expected = stored ? Buffer.from(stored[2], 'hex') : Buffer.alloc(64);
+  return crypto.timingSafeEqual(expected, actual) && stored !== null;
 }
 
 function hashSessionToken(token: string): string {
@@ -796,7 +809,7 @@ export class MetaStore {
     return Number(res.changes || 0) > 0;
   }
 
-  authenticateUser(username: string, password: string): UserRecord | null {
+  async authenticateUser(username: string, password: string): Promise<{ user: UserRecord; passwordHash: string } | null> {
     const normalized = username.trim().toLowerCase();
     const row = this.db
       .prepare(
@@ -804,22 +817,20 @@ export class MetaStore {
          FROM users WHERE username = ?`
       )
       .get(normalized) as any;
-    if (!row || !Boolean(row.is_active)) return null;
-    if (!verifyStorePassword(password, String(row.password_hash))) {
+    if (!(await verifyUserPasswordHash(password, row?.is_active ? row.password_hash : undefined))) {
       return null;
     }
-    return this.hydrateUserRow(row);
+    return { user: this.hydrateUserRow(row), passwordHash: row.password_hash };
   }
 
-  verifyUserPassword(userId: number, password: string): boolean {
+  async verifyUserPassword(userId: number, password: string): Promise<boolean> {
     const row = this.db
       .prepare(`SELECT password_hash, is_active FROM users WHERE id = ?`)
       .get(userId) as any;
-    if (!row || !Boolean(row.is_active)) return false;
-    return verifyStorePassword(password, String(row.password_hash));
+    return verifyUserPasswordHash(password, row?.is_active ? row.password_hash : undefined);
   }
 
-  createUserSession(userId: number, activeStoreId: number | null = null): { token: string; expiresAt: string } {
+  createUserSession(userId: number, activeStoreId: number | null = null, verifiedHash?: string): { token: string; expiresAt: string } {
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     const expiresAt = new Date(now + SESSION_TTL_MS).toISOString();
@@ -827,12 +838,14 @@ export class MetaStore {
     const tokenHash = hashSessionToken(token);
 
     this.db.prepare(`DELETE FROM user_sessions WHERE expires_at <= ?`).run(nowIso);
-    this.db
+    const result = this.db
       .prepare(
         `INSERT INTO user_sessions (token_hash, user_id, active_store_id, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?)`
+         SELECT ?, id, ?, ?, ? FROM users
+         WHERE id = ? AND is_active = 1 AND (? IS NULL OR password_hash = ?)`
       )
-      .run(tokenHash, userId, activeStoreId, nowIso, expiresAt);
+      .run(tokenHash, activeStoreId, nowIso, expiresAt, userId, verifiedHash ?? null, verifiedHash ?? null);
+    if (!result.changes) throw unauthorizedError('账号或密码错误，或账号已被停用');
 
     return { token, expiresAt };
   }

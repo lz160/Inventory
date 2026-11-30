@@ -53,17 +53,17 @@ export const PdaListView: React.FC<PdaListViewProps> = ({
             }`}
           >
             {/* Top row: Order badge, seq, barcode, and status */}
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 mb-2 text-xs">
-              <div className="flex items-center gap-1.5 overflow-hidden">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2 mb-2 text-xs">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 <span className="font-mono text-slate-400 font-bold shrink-0">
                   #{item.seq}
                 </span>
                 {item.orderTitle && (
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 truncate max-w-[130px]" title={item.orderTitle}>
+                  <span className="min-w-0 max-w-full text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 [overflow-wrap:anywhere]">
                     {item.orderTitle}
                   </span>
                 )}
-                <span className="font-mono-numbers text-slate-600 font-medium text-[11px] truncate">
+                <span className="min-w-0 max-w-full font-mono-numbers text-slate-600 font-medium text-[11px] [overflow-wrap:anywhere]">
                   {item.barcode || item.itemNo}
                 </span>
               </div>
@@ -99,13 +99,13 @@ export const PdaListView: React.FC<PdaListViewProps> = ({
             <div className="flex items-start justify-between gap-2 mb-3">
               <div
                 onClick={() => onSelectItemForDetail(item)}
-                className="cursor-pointer group flex-1"
+                className="cursor-pointer group min-w-0 flex-1"
               >
-                <h4 className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 transition-colors leading-snug line-clamp-1">
+                <h4 className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 transition-colors leading-snug [overflow-wrap:anywhere]">
                   {item.chineseName || item.name}
                 </h4>
                 {item.chineseName && item.name !== item.chineseName && (
-                  <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
+                  <p className="text-[11px] text-slate-500 mt-0.5 [overflow-wrap:anywhere]">
                     {item.name}
                   </p>
                 )}
@@ -118,7 +118,7 @@ export const PdaListView: React.FC<PdaListViewProps> = ({
                   <span className="text-slate-300">·</span>
                   <span className="font-mono-numbers text-slate-400">单价2: ¥{item.unitPrice2.toFixed(2)}</span>
                   <span className="text-slate-300">·</span>
-                  <span className="text-slate-500">供应商: {item.supplier || '-'}</span>
+                  <span className="min-w-0 text-slate-500 [overflow-wrap:anywhere]">供应商: {item.supplier || '-'}</span>
                   {priceCheck.status === 'discrepancy' && (
                     <span className="text-amber-700 font-semibold font-mono-numbers bg-amber-50 border border-amber-200/60 px-1.5 py-0.2 rounded ml-1">
                       实核: ¥{item.actualBilledPrice.toFixed(2)} ({priceCheck.diff > 0 ? `+¥${priceCheck.diff}` : `-¥${Math.abs(priceCheck.diff)}`})

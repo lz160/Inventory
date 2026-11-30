@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import express from 'express';
 import sql from 'mssql';
+import type { UserRole } from '../../src/core/auth/permissions';
 import { closeHostedPools, getHostedStorePool, isHostedSqlEnabled } from '../../src/core/db/hostedSql';
 import type { IdentityStore } from '../../src/core/db/identityStore';
 import type { StoreRecord, UserSessionInfo } from '../../src/core/db/metaStore';
@@ -25,13 +26,13 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
     return { id, storeCode: String(id), storeName: 'SQL test store', createdAt: now, updatedAt: now };
   }
 
-  function session(storeId: number | null, receiving = true): UserSessionInfo {
+  function session(storeId: number | null, receiving = true, role: UserRole = 'staff'): UserSessionInfo {
     return {
       activeStore: storeId ? store(storeId) : null,
       availableStores: [store(a), store(b)],
       expiresAt: now,
       user: {
-        id: 1, username: 'sandbox', displayName: 'SQL test user', role: 'staff',
+        id: 1, username: 'sandbox', displayName: 'SQL test user', role,
         permissions: receiving ? ['receiving'] : ['stocktake'], isActive: true,
         allStores: false, assignedStoreIds: [a, b], createdAt: now, updatedAt: now,
       },
@@ -41,6 +42,11 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
   const sessions = new Map([
     ['store-a', session(a)],
     ['store-b', session(b)],
+    ['director-a', session(a, true, 'director')],
+    ['director-b', session(b, true, 'director')],
+    ['manager', session(a, true, 'manager')],
+    ['admin', session(a, false, 'admin')],
+    ['director-without-receiving', session(a, false, 'director')],
     ['stocktake-only', session(a, false)],
     ['no-store', session(null)],
   ]);
@@ -151,7 +157,7 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
   assert.equal(edited.data.item.notes, '包装破损');
   assert.equal(edited.data.item.damagedQty, 1);
   assert.equal(edited.data.completedAt, undefined);
-  assert.equal((await request(`/orders/${completed.id}`, 'store-a', a, 'DELETE', { version: completed.version })).status, 409);
+  assert.equal((await request(`/orders/${completed.id}`, 'director-a', a, 'DELETE', { version: completed.version })).status, 409);
 
   const append = await request<ReceivingOrder>('/orders/import', 'store-a', a, 'POST', {
     ...orderInput, operationId: operationId(), mode: 'append', orderId: completed.id,
@@ -162,23 +168,66 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
     [[1, '000100', 2], [2, '000200', 0]]);
   const replacement = {
     ...orderInput, operationId: operationId(), mode: 'replace', orderId: completed.id, title: '更换的进货单',
+    version: append.data.version,
   };
-  assert.equal((await request('/orders/import', 'store-a', a, 'POST', {
+  for (const token of ['store-a', 'manager', 'admin', 'director-without-receiving', 'no-store']) {
+    assert.equal((await request('/orders/import', token, a, 'POST', replacement)).status, 403, token);
+  }
+  assert.equal((await request('/orders/import', 'director-b', a, 'POST', replacement)).status, 409);
+  assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, [append.data]);
+  assert.equal((await request('/orders/import', 'director-a', a, 'POST', {
     ...replacement, version: completed.version,
   })).status, 409);
-  const replaced = await request<ReceivingOrder>('/orders/import', 'store-a', a, 'POST', {
-    ...replacement, version: append.data.version,
-  });
+  const replaced = await request<ReceivingOrder>('/orders/import', 'director-a', a, 'POST', replacement);
   assert.equal(replaced.status, 201);
   assert.equal(replaced.data.id, completed.id);
   assert.equal(replaced.data.title, replacement.title);
   assert.equal(replaced.data.items.length, 1);
   assert.equal(replaced.data.items[0].receivedQty, 0);
-  assert.equal((await request(`/orders/${completed.id}`, 'store-a', a, 'DELETE', {
-    version: replaced.data.version,
-  })).status, 200);
+  const deletePath = `/orders/${completed.id}`;
+  const deleteInput = { version: replaced.data.version };
+  assert.equal((await request(deletePath, 'invalid', a, 'DELETE', deleteInput)).status, 401);
+  for (const token of ['store-a', 'manager', 'admin', 'director-without-receiving', 'no-store']) {
+    assert.equal((await request(deletePath, token, a, 'DELETE', deleteInput)).status, 403, token);
+  }
+  assert.equal((await request(deletePath, 'director-b', a, 'DELETE', deleteInput)).status, 409);
+  assert.equal((await request(deletePath, 'director-b', b, 'DELETE', deleteInput)).status, 200);
+  assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, [replaced.data]);
+  assert.equal((await request(deletePath, 'director-a', a, 'DELETE', deleteInput)).status, 200);
   assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, []);
+  const lines = await firstPool.request().input('orderId', sql.UniqueIdentifier, completed.id)
+    .query('SELECT COUNT(*) AS count FROM dbo.ReceivingLine WHERE OrderId = @orderId;');
+  assert.equal(lines.recordset[0].count, 0);
 
   const [secondOrder] = (await request<ReceivingOrder[]>('/orders', 'store-b', b)).data;
   assert.equal(secondOrder.items[0].receivedQty, 0);
+
+  const quickPath = `/lines/${secondOrder.items[0].id}`;
+  const quickScan = () => request<ReceivingLineResult>(quickPath, 'store-b', b, 'PATCH', {
+    operationId: operationId(), receiveExpected: true,
+  });
+  const shortage = (missingQty: number, version: number) =>
+    request<ReceivingLineResult>(quickPath, 'store-b', b, 'PATCH', {
+      operationId: operationId(), missingQty, version,
+    });
+
+  const received = await quickScan();
+  assert.equal(received.status, 200);
+  assert.equal(received.data.item.receivedQty, 4);
+  assert.ok(received.data.item.lastScannedAt);
+  assert.ok(received.data.completedAt);
+  assert.deepEqual((await quickScan()).data, received.data);
+  assert.equal((await shortage(5, received.data.item.version)).status, 422);
+
+  const short = await shortage(1.25, received.data.item.version);
+  assert.equal(short.status, 200);
+  assert.equal(short.data.item.receivedQty, 2.75);
+  assert.equal(short.data.completedAt, undefined);
+  assert.equal((await shortage(0, received.data.item.version)).status, 409);
+  assert.deepEqual((await quickScan()).data, short.data);
+
+  const allMissing = await shortage(4, short.data.item.version);
+  assert.equal(allMissing.status, 200);
+  assert.equal(allMissing.data.item.receivedQty, 0);
+  assert.deepEqual((await quickScan()).data, allMissing.data);
 });

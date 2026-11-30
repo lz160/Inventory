@@ -1,4 +1,7 @@
+import { createSupplierImportRouter } from './modules/supplierImport/routes';
 import express, { Express, Request } from 'express';
+import { createCredentialGuard } from './core/auth/credentialGuard';
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './core/auth/passwordPolicy';
 import {
   type BrowserSessionOptions,
   clearBrowserSession,
@@ -26,6 +29,7 @@ import {
   getSanitizedDbConfig,
   isMssqlConfigured,
   probeMssqlTarget,
+  resolveMssqlConfigDraft,
   runWithStoreContext,
   setMssqlOverrideStore,
   testMssqlConnection,
@@ -278,12 +282,9 @@ function validateUsernameAndPassword(
   if (displayName !== undefined && (!displayName || displayName.length > 60)) {
     throw validationError('姓名 / 昵称不能为空且不超过 60 个字符');
   }
-  if (options.requirePassword) {
-    if (!password || password.length < 4 || password.length > 128) {
-      throw validationError('登录密码长度需为 4–128 位字符');
-    }
-  } else if (password !== undefined && password !== '' && (password.length < 4 || password.length > 128)) {
-    throw validationError('登录密码长度需为 4–128 位字符');
+  if ((options.requirePassword || password) &&
+      (!password || password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH)) {
+    throw validationError(`登录密码长度需为 ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} 位字符`);
   }
 
   return { username, displayName, password };
@@ -336,6 +337,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   const requireAuth = createUserAuthMiddleware(metaStore, browserSession);
   const requireStoreSelected = createStoreSelectedMiddleware(metaStore);
   const requireAdminOnly = createAdminOnlyMiddleware();
+  const verifyCredential = createCredentialGuard();
 
   const attachRequestTiming: express.RequestHandler = (req, _res, next) => {
     (req as any)._startedAt = Date.now();
@@ -443,16 +445,17 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       if (browser) requireBrowserMutation(req, browserSession);
       const username = String(req.body?.username ?? '').trim().toLowerCase();
       const password = String(req.body?.password ?? '');
-      if (!username || !password) {
+      if (!/^[a-z0-9_.-]{2,32}$/.test(username) || !password || password.length > MAX_PASSWORD_LENGTH) {
         throw validationError('请输入登录账号和密码');
       }
-      const user = await metaStore.authenticateUser(username, password);
-      if (!user) {
+      const verified = await verifyCredential(req, res, username, () => metaStore.authenticateUser(username, password));
+      if (!verified) {
         throw unauthorizedError('账号或密码错误，或账号已被停用');
       }
 
       // After login, activeStore starts null so the user picks a store on the Store Selection screen
-      const session = await metaStore.createUserSession(user.id, null);
+      const { user, passwordHash } = verified;
+      const session = await metaStore.createUserSession(user.id, null, passwordHash);
       const availableStores = filterAccessibleStores(user, await metaStore.listStores());
       if (browser) {
         const previousSession = readBrowserSession(req, browserSession);
@@ -556,14 +559,14 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       const newPassword =
         typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
-      if (!currentPassword) {
+      if (!currentPassword || currentPassword.length > MAX_PASSWORD_LENGTH) {
         throw validationError('请输入当前登录密码');
       }
-      if (!(await metaStore.verifyUserPassword(session.user.id, currentPassword))) {
-        throw validationError('当前登录密码不正确');
+      if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
+        throw validationError(`新密码长度需为 ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} 位字符`);
       }
-      if (newPassword.length < 4 || newPassword.length > 128) {
-        throw validationError('新密码长度需为 4–128 位字符');
+      if (!(await verifyCredential(req, res, session.user.username, () => metaStore.verifyUserPassword(session.user.id, currentPassword)))) {
+        throw validationError('当前登录密码不正确');
       }
 
       await metaStore.updateUser(session.user.id, {
@@ -1073,63 +1076,31 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
         trust_server_certificate: boolean;
       }> = [];
 
-      let resolvedSkladPassword = getEffectiveMssqlConfig('sklad').cfg.password;
+      let sklad = getEffectiveMssqlConfig('sklad').cfg;
 
       for (const target of targets) {
         const input = req.body?.[target];
         if (!input || typeof input !== 'object') continue;
 
-        const base = getEffectiveMssqlConfig(target).cfg;
-        const server = String(input.server ?? base.server ?? '').trim();
-        const rawPort = input.port !== undefined && input.port !== '' ? Number(input.port) : base.port;
-        const port = Number.isInteger(rawPort) ? rawPort : NaN;
-        const database = String(
-          input.database ?? base.database ?? (target === 'sklad' ? 'SKLAD' : 'SaleData')
-        ).trim();
-        const user = String(input.user ?? base.user ?? '').trim();
-        const encrypt = input.encrypt !== undefined ? Boolean(input.encrypt) : base.encrypt;
-        const trustServerCertificate =
-          input.trustServerCertificate !== undefined
-            ? Boolean(input.trustServerCertificate)
-            : base.trustServerCertificate;
-
-        let password = base.password;
-        if (typeof input.password === 'string' && input.password !== '') {
-          password = input.password;
-        } else if (target === 'saledata' && input.syncPasswordFromSklad) {
-          password = resolvedSkladPassword;
-        }
-
-        if (target === 'sklad') {
-          resolvedSkladPassword = password;
-        }
-
-        const validation = validateCustomMssqlConfig(target, {
-          server,
-          port,
-          user,
-          password,
-          database,
-          max: base.max,
-          requestTimeoutMs: base.requestTimeoutMs,
-          encrypt,
-          trustServerCertificate,
-        });
+        const candidate = resolveMssqlConfigDraft(getEffectiveMssqlConfig(target).cfg, input,
+          target === 'saledata' ? sklad : undefined);
+        const validation = validateCustomMssqlConfig(target, candidate);
 
         if (!validation.valid) {
           throw validationError(validation.reason!);
         }
+        if (target === 'sklad') sklad = candidate;
 
         toSave.push({
           target,
-          server,
-          port,
-          database_name: database,
-          inventory_table: base.inventoryTable,
-          username: user,
-          password,
-          encrypt,
-          trust_server_certificate: trustServerCertificate,
+          server: candidate.server,
+          port: candidate.port,
+          database_name: candidate.database,
+          inventory_table: candidate.inventoryTable,
+          username: candidate.user,
+          password: candidate.password,
+          encrypt: candidate.encrypt,
+          trust_server_certificate: candidate.trustServerCertificate,
         });
       }
 
@@ -1232,6 +1203,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   app.use('/api/finance', requireAuth, createPermissionMiddleware('finance'), requireStoreSelected, createFinanceRouter(financeStore));
 
   const requireReceivingAuth = [requireAuth, createPermissionMiddleware('receiving'), requireStoreSelected];
+  app.use('/api/supplier-import', ...requireReceivingAuth, createSupplierImportRouter(), apiErrorMiddleware);
   if (hostedMode) app.use('/api/receiving', ...requireReceivingAuth, createReceivingRouter(), apiErrorMiddleware);
   else app.use('/api/receiving', (_req, res) => res.status(503).json({
     code: 50000,

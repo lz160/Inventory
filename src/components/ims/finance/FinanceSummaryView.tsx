@@ -10,7 +10,7 @@ import {
 import { useIms } from '../../../context/ImsContext';
 import { downloadImsXlsx, formatEur } from '../../../utils/imsApi';
 import { getBratislavaTodayIso, getFinanceDatePresetRange } from '../../../modules/finance/calculations';
-import type { FinanceSummaryResponse } from '../../../modules/finance/types';
+import type { FinanceSummaryResponse, TaxPaymentRecord } from '../../../modules/finance/types';
 
 function getTodayIso(): string {
   return new Intl.DateTimeFormat('sv-SE', {
@@ -35,8 +35,91 @@ interface FinanceSummaryViewProps {
   onNavigateTab: (tab: 'income' | 'expense' | 'summary') => void;
 }
 
+function LegacyTaxPayments() {
+  const { lang, t, apiCall } = useIms();
+  const zh = lang === 'zh';
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<TaxPaymentRecord[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const request = new AbortController();
+    setRows(null);
+    setFailed(false);
+    apiCall<{ rows: TaxPaymentRecord[] }>('/api/finance/tax-payments/legacy', { signal: request.signal })
+      .then((data) => {
+        if (!request.signal.aborted) setRows(data.rows);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setFailed(true);
+      });
+    return () => request.abort();
+  }, [apiCall, attempt, open]);
+
+  return (
+    <details
+      className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5"
+      onToggle={(event) => {
+        const expanded = event.currentTarget.open;
+        setOpen(expanded);
+        if (!expanded) setRows(null);
+      }}
+    >
+      <summary className="cursor-pointer text-sm font-bold text-slate-900">
+        {zh ? '未归属门店的历史税款（只读）' : 'Historické dane bez priradenej predajne (iba na čítanie)'}
+      </summary>
+      {open && (
+        <div className="mt-3 space-y-3 text-xs">
+          <p className="text-slate-500">
+            {zh ? '这些记录未计入门店汇总。' : 'Tieto záznamy sa nezapočítavajú do súhrnov predajní.'}
+          </p>
+          {failed ? (
+            <div role="alert" className="flex items-center gap-3 text-rose-700">
+              {zh ? '无法读取历史税款' : 'Historické dane sa nepodarilo načítať'}
+              <button type="button" className="font-semibold underline" onClick={() => setAttempt((value) => value + 1)}>
+                {t('retry')}
+              </button>
+            </div>
+          ) : rows === null ? (
+            <p role="status" className="text-slate-500">{t('loading')}</p>
+          ) : rows.length === 0 ? (
+            <p className="text-slate-500">{t('noData')}</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="p-2">{zh ? '所属月份' : 'Obdobie'}</th>
+                    <th className="p-2">{zh ? '税种' : 'Druh dane'}</th>
+                    <th className="p-2">{zh ? '缴款日期' : 'Dátum úhrady'}</th>
+                    <th className="p-2 text-right">{zh ? '金额' : 'Suma'}</th>
+                    <th className="p-2">{zh ? '备注' : 'Poznámka'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rows.map((row) => (
+                    <tr key={row.id}>
+                      <td className="whitespace-nowrap p-2">{row.period_month}</td>
+                      <td className="p-2">{row.tax_type || '—'}</td>
+                      <td className="whitespace-nowrap p-2">{row.payment_date || '—'}</td>
+                      <td className="whitespace-nowrap p-2 text-right">{formatEur(row.amount)}</td>
+                      <td className="p-2">{row.note || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </details>
+  );
+}
+
 export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNavigateTab }) => {
-  const { lang, apiCall, showToast, availableStores, currentStore } = useIms();
+  const { lang, apiCall, showToast, availableStores, currentStore, user } = useIms();
   const zh = lang === 'zh';
 
   const [from, setFrom] = useState(getDefaultFromIso);
@@ -520,6 +603,9 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
           </div>
         </>
       ) : null}
+      {currentStore && user?.role === 'director' && user.allStores && (
+        <LegacyTaxPayments key={currentStore.id} />
+      )}
     </div>
   );
 };

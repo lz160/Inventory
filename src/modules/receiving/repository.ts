@@ -8,6 +8,7 @@ import {
 import type {
   ChangeReceivingLine,
   ImportReceivingOrder,
+  ReceivingChanges,
   ReceivingLine,
   ReceivingLineResult,
   ReceivingOrder,
@@ -259,10 +260,23 @@ export function changeReceivingLine(
 ): Promise<ReceivingLineResult> {
   return inReceivingTransaction(pool, 'Exclusive', async (tx) => {
     let row = await readLine(tx, itemId);
-    if (!(await isRecorded(tx, input.operationId, 'line', itemId))) {
-      const changes = 'delta' in input ? { receivedQty: Math.max(0, row.receivedQty + input.delta) } : input.changes;
+    const receiveExpected = 'receiveExpected' in input;
+    // A quick rescan must preserve any previously recorded quantity, including a recorded full shortage.
+    const alreadyReceived = receiveExpected && (row.lastScannedAt !== null || row.receivedQty > 0);
+    if (!(await isRecorded(tx, input.operationId, 'line', itemId)) && !alreadyReceived) {
       if ('version' in input && row.version !== input.version) {
         throw conflictError('该商品已被更新，请查看最新实收数据后重试');
+      }
+      let changes: ReceivingChanges;
+      if (receiveExpected) {
+        changes = { receivedQty: row.expectedQty };
+      } else if ('missingQty' in input) {
+        if (input.missingQty > row.expectedQty) throw validationError('缺少数量不能大于应收数量');
+        changes = { receivedQty: Number((row.expectedQty - input.missingQty).toFixed(6)) };
+      } else if ('delta' in input) {
+        changes = { receivedQty: Math.max(0, row.receivedQty + input.delta) };
+      } else {
+        changes = input.changes;
       }
       if ((changes.receivedQty ?? 0) > 999999999999) throw validationError('实收数量超过范围');
 
@@ -272,7 +286,7 @@ export function changeReceivingLine(
         .input('damagedQty', sql.Decimal(18, 6), changes.damagedQty ?? null)
         .input('actualBilledPrice', sql.Decimal(18, 6), changes.actualBilledPrice ?? null)
         .input('notes', sql.NVarChar(2000), changes.notes ?? null)
-        .input('scan', sql.Bit, 'scan' in input && input.scan)
+        .input('scan', sql.Bit, receiveExpected || 'missingQty' in input || ('scan' in input && input.scan))
         .query(`
           UPDATE dbo.ReceivingLine SET
             ReceivedQty = COALESCE(@receivedQty, ReceivedQty),

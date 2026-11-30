@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { EmployeeRecord, InsuranceCompanyRecord } from './types';
 
 export type PaymentOrderTemplateType = 'standardny_qr' | 'vub_bulk_order' | 'gemini_ai' | 'unknown';
@@ -731,34 +734,64 @@ export function enrichParsedRowsWithStoreMatches(
   });
 }
 
-export async function extractPdfTokensFromBuffer(buffer: Buffer): Promise<PdfTextToken[][]> {
-  const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const data = new Uint8Array(buffer);
-  const loadingTask = pdfjsLib.getDocument({ data, verbosity: 0 });
-  const doc = await loadingTask.promise;
-  const pages: PdfTextToken[][] = [];
+export const paymentOrderFileMaxBytes = 6 * 1024 * 1024;
+const pdfDeadlineMs = 8_000;
+const pdfMaxOutputBytes = 3 * 1024 * 1024;
 
-  try {
-    for (let p = 1; p <= doc.numPages; p++) {
-      const page = await doc.getPage(p);
-      const tc = await page.getTextContent();
-      const tokens: PdfTextToken[] = [];
-      for (const item of tc.items as Array<any>) {
-        if (typeof item?.str === 'string' && item.str.trim() && Array.isArray(item.transform)) {
-          tokens.push({
-            page: p,
-            x: Number(item.transform[4]) || 0,
-            y: Number(item.transform[5]) || 0,
-            str: item.str,
-          });
-        }
+const pdfErrorMessages: Record<string, string> = {
+  pages: '单个付款 PDF 最多 24 页，请拆分文件后重试。',
+  text: '付款 PDF 的文字内容过多，请拆分文件后重试。',
+  invalid: '无法读取付款 PDF，请使用银行导出的原版文件或手动填写。',
+};
+
+export async function extractPdfTokensFromBuffer(buffer: Buffer, signal?: AbortSignal): Promise<PdfTextToken[][]> {
+  if (buffer.length > paymentOrderFileMaxBytes) throw new Error('单个付款文件不能超过 6 MiB。');
+  if (signal?.aborted) throw new Error('付款文件解析已取消或超时。');
+
+  const source = new URL('./paymentOrderPdf.mjs', import.meta.url);
+  const entry = fileURLToPath(existsSync(source) ? source : new URL('../src/modules/finance/paymentOrderPdf.mjs', import.meta.url));
+  const nodeArgs = ['--max-old-space-size=128', '--max-semi-space-size=8', entry];
+  const prlimit = '/usr/bin/prlimit';
+  const limited = process.platform === 'linux' && existsSync(prlimit);
+  return new Promise((resolve, reject) => {
+    const child = spawn(limited ? prlimit : process.execPath,
+      limited ? ['--data=402653184', '--core=0', '--', process.execPath, ...nodeArgs] : nodeArgs,
+      { stdio: ['pipe', 'pipe', 'ignore'], env: { LANG: 'C.UTF-8' } }
+    );
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let failure: Error | undefined;
+    const stop = (message: string) => {
+      if (failure) return;
+      failure = new Error(message);
+      child.kill('SIGKILL');
+    };
+    const cancel = () => stop('付款文件解析已取消或超时。');
+    const deadline = setTimeout(() => stop('付款 PDF 解析超时，请拆分文件或手动填写。'), pdfDeadlineMs);
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
+
+    child.once('error', () => { failure ??= new Error(pdfErrorMessages.invalid); });
+    child.stdin.on('error', () => { /* The close handler reports child failure. */ });
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (failure) return;
+      size += chunk.length;
+      if (size > pdfMaxOutputBytes) stop(pdfErrorMessages.text);
+      else chunks.push(chunk);
+    });
+    child.once('close', (code) => {
+      clearTimeout(deadline);
+      signal?.removeEventListener('abort', cancel);
+      if (failure || code !== 0) return reject(failure ?? new Error(pdfErrorMessages.invalid));
+      try {
+        const result = JSON.parse(Buffer.concat(chunks).toString());
+        if (Array.isArray(result?.pages)) return resolve(result.pages);
+        const reason = Object.hasOwn(pdfErrorMessages, result?.error) ? result.error : 'invalid';
+        return reject(new Error(pdfErrorMessages[reason]));
+      } catch {
+        return reject(new Error(pdfErrorMessages.invalid));
       }
-      pages.push(tokens);
-    }
-  } finally {
-    if (typeof loadingTask.destroy === 'function') {
-      await loadingTask.destroy();
-    }
-  }
-  return pages;
+    });
+    child.stdin.end(buffer);
+  });
 }

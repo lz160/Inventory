@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Upload, FileText, Sparkles, AlertCircle, Copy, Check, FileSpreadsheet } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { importWorkbook, MAX_WORKBOOK_BYTES } from '../modules/excel/importWorkbook';
 import { assertNotPurchaseAuditReport, parseImportText, PURCHASE_IMPORT_HEADERS, PurchaseItem, getSamplePurchaseItems } from '../utils/reconciliation';
+import { SupplierImportModal } from './SupplierImportModal';
 import { getAuthHeaders } from '../utils/imsApi';
 
 interface ImportModalProps {
   isOpen: boolean;
+  canReplaceOrder: boolean;
   onClose: () => void;
   onImportItems: (
     newItems: PurchaseItem[],
@@ -16,18 +18,31 @@ interface ImportModalProps {
 
 export const ImportModal: React.FC<ImportModalProps> = ({
   isOpen,
+  canReplaceOrder,
   onClose,
   onImportItems,
 }) => {
   const [activeTab, setActiveTab] = useState<'text' | 'ai'>('text');
   const [batchTitle, setBatchTitle] = useState('20261109-新进货批次单');
   const [rawText, setRawText] = useState('');
-  const [importMode, setImportMode] = useState<'new_order' | 'replace' | 'append'>('new_order');
+  const [selectedImportMode, setImportMode] = useState<'new_order' | 'replace' | 'append'>('new_order');
+  const importMode = !canReplaceOrder && selectedImportMode === 'replace' ? 'new_order' : selectedImportMode;
   const [copiedTemplate, setCopiedTemplate] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const fileRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => fileRequest.current?.abort(), [isOpen]);
 
+  const [converterOpen, setConverterOpen] = useState(false);
   if (!isOpen) return null;
+  if (converterOpen) return <SupplierImportModal
+    onClose={() => setConverterOpen(false)}
+    onCreate={async (items, title) => {
+      const saved = await onImportItems(items, title, 'new_order');
+      if (saved) onClose();
+      return saved;
+    }}
+  />;
 
   const standardHeader = PURCHASE_IMPORT_HEADERS.join('\t');
 
@@ -47,42 +62,25 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setBatchTitle('亚太免税美妆采购进货单');
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    fileRequest.current?.abort();
+    const request = new AbortController();
+    fileRequest.current = request;
     setImportError(null);
     setRawText('');
-    const fileNameLower = file.name.toLowerCase();
-    if (fileNameLower.endsWith('.xlsx') || fileNameLower.endsWith('.xls')) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        try {
-          const buffer = event.target?.result as ArrayBuffer;
-          const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
-          const firstSheetName = workbook.SheetNames[0];
-          if (firstSheetName) {
-            const worksheet = workbook.Sheets[firstSheetName];
-            const tsv = XLSX.utils.sheet_to_csv(worksheet, { FS: '\t' });
-            assertNotPurchaseAuditReport(tsv.split(/\r?\n/, 1)[0]);
-            setRawText(tsv);
-            setBatchTitle(file.name.replace(/\.[^/.]+$/, ''));
-          }
-        } catch (err) {
-          setImportError(err instanceof Error ? err.message : '解析 Excel 文件失败，请检查文件格式。');
-        }
-      };
-      reader.readAsArrayBuffer(file);
-    } else {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const content = event.target?.result as string;
-        if (content) {
-          setRawText(content);
-          setBatchTitle(file.name.replace(/\.[^/.]+$/, ''));
-        }
-      };
-      reader.readAsText(file);
+    try {
+      if (file.size > MAX_WORKBOOK_BYTES) throw new Error('单个货单文件不能超过 24 MB。');
+      const text = /\.xlsx?$/i.test(file.name)
+        ? await importWorkbook('receiving', file, { filename: file.name }, request.signal)
+        : await file.text();
+      if (request.signal.aborted || !text) return;
+      setRawText(text);
+      setBatchTitle(file.name.replace(/\.[^/.]+$/, ''));
+    } catch (error) {
+      if (!request.signal.aborted) setImportError(error instanceof Error ? error.message : '货单文件读取失败。');
     }
   };
 
@@ -216,6 +214,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           <div className="bg-indigo-50/50 border border-indigo-100 rounded-lg p-3 text-slate-700">
             <div className="flex items-center justify-between mb-1.5">
               <span className="font-semibold text-indigo-900 text-xs">标准10列模板规范:</span>
+              <button type="button" className="rounded bg-indigo-600 px-2 py-1 font-medium text-white"
+                onClick={() => setConverterOpen(true)}>供应商货单转换 · Excel / PDF / 照片</button>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -284,17 +284,19 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               />
               <span className="font-semibold text-indigo-900">创建为独立新单据 (与现有单据一起核对)</span>
             </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="radio"
-                name="importMode"
-                value="replace"
-                checked={importMode === 'replace'}
-                onChange={() => setImportMode('replace')}
-                className="text-indigo-600 focus:ring-indigo-500"
-              />
-              <span>替换当前激活单据</span>
-            </label>
+            {canReplaceOrder && (
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="importMode"
+                  value="replace"
+                  checked={importMode === 'replace'}
+                  onChange={() => setImportMode('replace')}
+                  className="text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>替换当前激活单据</span>
+              </label>
+            )}
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input
                 type="radio"

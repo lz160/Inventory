@@ -73,7 +73,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
         body: JSON.stringify({
           username: 'mgr01',
           displayName: 'Main Store Manager',
-          password: 'MgrPass123!',
+          password: 'MgrPass123!!',
           role: 'manager',
           permissions: ['receiving', 'inventory', 'stocktake', 'sales', 'db_settings'],
           allStores: true,
@@ -90,7 +90,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
       '/api/auth/login',
       {
         method: 'POST',
-        body: JSON.stringify({ username: 'mgr01', password: 'MgrPass123!' }),
+        body: JSON.stringify({ username: 'mgr01', password: 'MgrPass123!!' }),
       },
       null
     );
@@ -467,7 +467,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
         body: JSON.stringify({
           username: 'admin',
           displayName: 'MSSQL Admin',
-          password: 'PassWord123',
+          password: 'PassWord123!',
           storeCode: 'MSSQL01',
           storeName: 'MSSQL Store',
         }),
@@ -488,7 +488,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
         body: JSON.stringify({
           username: 'mgr_mssql',
           displayName: 'MSSQL Manager',
-          password: 'PassWord123',
+          password: 'PassWord123!',
           role: 'manager',
           permissions: ['inventory'],
           allStores: true,
@@ -497,7 +497,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
       const mgrLoginRes = await fetch(`${url}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'mgr_mssql', password: 'PassWord123' }),
+        body: JSON.stringify({ username: 'mgr_mssql', password: 'PassWord123!' }),
       });
       const mgrTok = (await mgrLoginRes.json()).data.token;
       await fetch(`${url}/api/auth/select-store`, {
@@ -555,7 +555,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
         body: JSON.stringify({
           username: 'admin',
           displayName: 'Config Admin',
-          password: 'PassWord123',
+          password: 'PassWord123!',
           storeCode: 'CFG01',
           storeName: 'Config Store',
         }),
@@ -638,7 +638,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
       assert.equal('password' in saveBody.data.saledata, false);
       assert.equal(cfgMeta.getDbOverride('saledata', storeId)?.password, 'MyStrongPassword!1');
 
-      // 5. Partial update without password preserves stored password
+      // 5. Changing the destination must not reuse the stored password.
       const partialRes = await fetch(`${url}/api/ims/db-config`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -651,11 +651,24 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
           },
         }),
       });
-      const partialBody = await partialRes.json();
-      assert.equal(partialRes.status, 200);
-      assert.equal(partialBody.data.sklad.server, '10.0.0.5');
-      assert.equal(partialBody.data.sklad.port, 14330);
-      assert.equal(partialBody.data.sklad.hasPassword, true);
+      assert.equal(partialRes.status, 422);
+      assert.equal(cfgMeta.getDbOverride('sklad', storeId)?.server, '127.0.0.1');
+      assert.equal(cfgMeta.getDbOverride('sklad', storeId)?.password, 'MyStrongPassword!1');
+
+      const rejectTest = await fetch(`${url}/api/ims/db-config/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ target: 'sklad', config: { trustServerCertificate: true } }),
+      });
+      assert.equal(rejectTest.status, 422);
+
+      const updateDatabase = await fetch(`${url}/api/ims/db-config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sklad: { database: 'SKLAD_STORE' } }),
+      });
+      assert.equal(updateDatabase.status, 200);
+      assert.equal(cfgMeta.getDbOverride('sklad', storeId)?.database_name, 'SKLAD_STORE');
       assert.equal(cfgMeta.getDbOverride('sklad', storeId)?.password, 'MyStrongPassword!1');
 
       // 6. DELETE resets overrides back to env defaults
@@ -705,7 +718,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
         body: JSON.stringify({
           username: 'rogue',
           displayName: 'Rogue',
-          password: 'Password123',
+          password: 'Password123!',
           storeCode: 'HACK01',
           storeName: 'Rogue Store',
         }),

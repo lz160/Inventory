@@ -12,6 +12,19 @@ import { FinanceStore } from '../../src/modules/finance/store';
 const browserHeader = { 'X-IMS-Browser': '1', 'Sec-Fetch-Site': 'same-origin' };
 const login = { username: 'receiver', password: 'local-only-test-pass' };
 
+test('login locks repeated failures by normalized account and returns a retry interval', async (t) => {
+  const { request, close } = await startFixture(false);
+  t.after(close);
+  for (let failed = 0; failed < 8; failed++) {
+    const refused = await request('/api/auth/login', 'POST', {}, { username: 'Receiver', password: 'fixture-incorrect' });
+    assert.equal(refused.status, 401);
+  }
+  const limited = await request('/api/auth/login', 'POST', {}, login);
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get('Retry-After')) > 0);
+  assert.equal(limited.headers.get('Set-Cookie'), null);
+});
+
 async function startFixture(secure: boolean) {
   const metaStore = new MetaStore(':memory:');
   const store = metaStore.createStore({ storeCode: 'TEST', storeName: 'Browser Test Store' });

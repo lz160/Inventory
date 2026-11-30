@@ -170,6 +170,7 @@ export class FinanceStore {
 
       CREATE TABLE IF NOT EXISTS tax_payments (
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        store_id     INTEGER NULL,
         period_month TEXT NOT NULL,
         tax_type     TEXT NOT NULL DEFAULT '',
         amount       REAL NOT NULL DEFAULT 0,
@@ -187,6 +188,20 @@ export class FinanceStore {
         display_name  TEXT NOT NULL DEFAULT ''
       );
     `);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = this.db.prepare('PRAGMA table_info(tax_payments)').all();
+      if (!columns.some((column) => column.name === 'store_id')) {
+        // Older rows have no reliable link to a store or to the expense that created them.
+        this.db.exec('ALTER TABLE tax_payments ADD COLUMN store_id INTEGER NULL');
+      }
+      this.db.exec('CREATE INDEX IF NOT EXISTS IX_tax_payments_store_month ON tax_payments(store_id, period_month)');
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   private seedDefaultsIfEmpty() {
@@ -302,9 +317,9 @@ export class FinanceStore {
 
       this.db
         .prepare(
-          `INSERT INTO tax_payments (period_month, tax_type, amount, payment_date, note) VALUES (?, ?, ?, ?, ?)`
+          `INSERT INTO tax_payments (store_id, period_month, tax_type, amount, payment_date, note) VALUES (?, ?, ?, ?, ?, ?)`
         )
-        .run(monthStr, 'VAT 增值税', 385, fmtDay(1), '上期增值税申报缴纳');
+        .run(1, monthStr, 'VAT 增值税', 385, fmtDay(1), '上期增值税申报缴纳');
     }
   }
 
@@ -1278,9 +1293,11 @@ export class FinanceStore {
 
   // ===== Tax Payments =====
 
-  listTaxPayments(filters: { from?: string; to?: string; periodMonth?: string }): TaxPaymentRecord[] {
-    const conds: string[] = ['1=1'];
-    const params: string[] = [];
+  listTaxPayments(filters: { storeIds: number[]; from?: string; to?: string; periodMonth?: string }): TaxPaymentRecord[] {
+    if (filters.storeIds.length === 0) return [];
+    const placeholders = filters.storeIds.map(() => '?').join(',');
+    const conds = [`store_id IN (${placeholders})`];
+    const params: Array<string | number> = [...filters.storeIds];
     if (filters.periodMonth) {
       conds.push(`period_month = ?`);
       params.push(filters.periodMonth);
@@ -1302,7 +1319,14 @@ export class FinanceStore {
       .all(...params) as unknown as TaxPaymentRecord[];
   }
 
-  createTaxPayment(body: any): TaxPaymentRecord {
+  listLegacyTaxPayments(): TaxPaymentRecord[] {
+    return this.db.prepare(`
+      SELECT id, period_month, tax_type, amount, payment_date, note
+      FROM tax_payments WHERE store_id IS NULL ORDER BY period_month DESC, id DESC
+    `).all() as unknown as TaxPaymentRecord[];
+  }
+
+  createTaxPayment(storeId: number, body: any): TaxPaymentRecord {
     const periodMonth = assertYearMonth(body?.period_month, '税款所属月份');
     const taxType = String(body?.tax_type ?? 'VAT 增值税').trim() || 'VAT 增值税';
     const amount = assertNonNegativeNumber(body?.amount, '缴税金额', 0);
@@ -1311,16 +1335,16 @@ export class FinanceStore {
 
     const info = this.db
       .prepare(
-        `INSERT INTO tax_payments (period_month, tax_type, amount, payment_date, note) VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO tax_payments (store_id, period_month, tax_type, amount, payment_date, note) VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(periodMonth, taxType, amount, paymentDate, note);
+      .run(storeId, periodMonth, taxType, amount, paymentDate, note);
     return this.db
       .prepare(`SELECT id, period_month, tax_type, amount, payment_date, note FROM tax_payments WHERE id = ?`)
       .get(Number(info.lastInsertRowid)) as unknown as TaxPaymentRecord;
   }
 
-  deleteTaxPayment(id: number): boolean {
-    const res = this.db.prepare(`DELETE FROM tax_payments WHERE id = ?`).run(id);
+  deleteTaxPayment(id: number, storeId: number): boolean {
+    const res = this.db.prepare(`DELETE FROM tax_payments WHERE id = ? AND store_id = ?`).run(id, storeId);
     return Number(res.changes || 0) > 0;
   }
 
@@ -1537,10 +1561,10 @@ export class FinanceStore {
 
           this.db
             .prepare(
-              `INSERT INTO tax_payments (period_month, tax_type, amount, payment_date, note)
-               VALUES (?, ?, ?, ?, ?)`
+              `INSERT INTO tax_payments (store_id, period_month, tax_type, amount, payment_date, note)
+               VALUES (?, ?, ?, ?, ?, ?)`
             )
-            .run(month, taxType, amount, payStatus === 'paid' ? paymentDate : '', composedNote);
+            .run(storeId, month, taxType, amount, payStatus === 'paid' ? paymentDate : '', composedNote);
 
           expenseIds.push(createdExp.id);
           taxCount += 1;

@@ -13,7 +13,7 @@ import {
 import { Sidebar, AppActiveView, AppWorkspaceTab, AppFinanceTab } from './components/Sidebar';
 import { OrdersTableView } from './components/OrdersTableView';
 import { ExportDropdown } from './components/ExportDropdown';
-import { QuickScanView } from './components/QuickScanView';
+import { QuickScanView, type QuickScanResult } from './components/QuickScanView';
 import { MetricsOverview } from './components/MetricsOverview';
 import { ScannerBar } from './components/ScannerBar';
 import { PdaListView } from './components/PdaListView';
@@ -35,12 +35,17 @@ import {
   ModuleSelectScreen,
   ModuleSelectionTarget,
 } from './components/ims/ModuleSelectScreen';
-import { getFirstPermittedWorkspace, isWorkspacePermitted } from './core/auth/permissions';
+import { canDeleteReceivingOrder, getFirstPermittedWorkspace, isWorkspacePermitted } from './core/auth/permissions';
 
 import { useReceivingOrders } from './modules/receiving/useReceivingOrders';
 import type { ReceivingChanges, ReceivingLine, ReceivingMode } from './modules/receiving/types';
 
 type WorkspaceTab = AppWorkspaceTab;
+
+function quickScanMessage(item: ReceivingLine) {
+  if (item.receivedQty === item.expectedQty) return '已齐套到货';
+  return item.receivedQty < item.expectedQty ? '已登记少货' : '已登记超收';
+}
 
 function AuthenticatedWorkspace({
   currentStore,
@@ -52,6 +57,7 @@ function AuthenticatedWorkspace({
   onBackToModuleSelect?: () => void;
 }) {
   const { lang, toggleLang, t, user, hasPerm, registerSettingsNavigator, showToast } = useIms();
+  const canDeleteOrder = canDeleteReceivingOrder(user);
   const firstPermittedWorkspace = getFirstPermittedWorkspace(user);
   const moduleDomain = initialModuleSelection?.domain;
 
@@ -62,7 +68,7 @@ function AuthenticatedWorkspace({
     return firstPermittedWorkspace || 'receiving';
   });
   const [isSwitchModalOpen, setIsSwitchModalOpen] = useState(false);
-  const { orders, loadState, refresh, saveImport, removeOrder, editLine, adjustLine } =
+  const { orders, loadState, refresh, saveImport, removeOrder, editLine, adjustLine, receiveExpected, saveShortage } =
     useReceivingOrders(currentStore.id, workspace === 'receiving' && hasPerm('receiving'));
 
   // Keep workspace within permitted bounds when permissions update
@@ -96,6 +102,7 @@ function AuthenticatedWorkspace({
     return 'income';
   });
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
 
   const [priceBasis, setPriceBasis] = useState<'discountPrice' | 'unitPrice' | 'unitPrice2'>('discountPrice');
   const [activeFilter, setActiveFilter] = useState<'all' | 'discrepancy' | 'pending' | 'partial' | 'matched'>('all');
@@ -106,6 +113,7 @@ function AuthenticatedWorkspace({
     message: string;
     timestamp: number;
   } | null>(null);
+  const [quickScanResults, setQuickScanResults] = useState<QuickScanResult[]>([]);
 
   const [selectedItemForDetail, setSelectedItemForDetail] = useState<ReceivingLine | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -182,8 +190,10 @@ function AuthenticatedWorkspace({
   };
 
   const handleDeleteOrder = async (orderId: string) => {
+    if (!canDeleteOrder || deletingOrderId) return;
     const order = safeOrders.find((entry) => entry.id === orderId);
-    if (!order || !confirm('确定要移除此进货对货单及其包含的全部商品吗？')) return;
+    if (!order || !confirm(`确定删除「${order.title}」及其全部商品明细和验货记录吗？`)) return;
+    setDeletingOrderId(orderId);
     try {
       await removeOrder(order);
       if (selectedOrderId === orderId) {
@@ -192,6 +202,8 @@ function AuthenticatedWorkspace({
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '进货单删除失败', 'error');
+    } finally {
+      setDeletingOrderId(null);
     }
   };
 
@@ -211,22 +223,23 @@ function AuthenticatedWorkspace({
       showToast(err instanceof Error ? err.message : '扫码保存失败', 'error');
       return;
     }
-    setSelectedItemForDetail({ ...updatedItem, orderTitle: matchedItem.orderTitle });
     const newQty = updatedItem.receivedQty;
-    const isDone = newQty === matchedItem.expectedQty;
-    const isEx = newQty > matchedItem.expectedQty;
+    const expectedQty = updatedItem.expectedQty;
+    const isDone = newQty === expectedQty;
+    const isEx = newQty > expectedQty;
     const message = isDone
       ? `已齐套到货 (+${stepQty})`
       : isEx
-      ? `已超收多送 (+${stepQty}, 现${newQty}/${matchedItem.expectedQty})`
-      : `已核验录入 (+${stepQty}, 尚欠${matchedItem.expectedQty - newQty}件)`;
+      ? `已超收多送 (+${stepQty}, 现${newQty}/${expectedQty})`
+      : `已核验录入 (+${stepQty}, 尚欠${expectedQty - newQty}件)`;
 
-    setLastScannedItem({
-      item: updatedItem,
+    const scan = {
+      item: { ...updatedItem, orderTitle: matchedItem.orderTitle },
       message,
       timestamp: Date.now(),
-    });
-
+    };
+    setLastScannedItem(scan);
+    setSelectedItemForDetail(scan.item);
     setHighlightedItemId(matchedItem.id);
     setTimeout(() => {
       const el = document.getElementById(`pda-item-${matchedItem.id}`);
@@ -238,6 +251,28 @@ function AuthenticatedWorkspace({
     setTimeout(() => {
       setHighlightedItemId((cur) => (cur === matchedItem.id ? null : cur));
     }, 2500);
+  };
+
+  const handleQuickScan = async (matchedItem: ReceivingLine) => {
+    const item = { ...await receiveExpected(matchedItem.id), orderTitle: matchedItem.orderTitle };
+    const scan = { item, message: quickScanMessage(item), timestamp: Date.now() };
+    setLastScannedItem(scan);
+    const result = { ...scan, id: crypto.randomUUID() };
+    setQuickScanResults((previous) => [result, ...previous]);
+  };
+
+  const handleQuickShortage = async (line: ReceivingLine, missingQty: number) => {
+    const updated = await saveShortage(line.id, missingQty, line.version);
+    const message = quickScanMessage(updated);
+    setQuickScanResults((previous) => {
+      const latestIndex = previous.findIndex((entry) => entry.item.id === updated.id);
+      return previous.map((entry, index) => index === latestIndex
+        ? { ...entry, item: { ...updated, orderTitle: entry.item.orderTitle }, message }
+        : entry);
+    });
+    setLastScannedItem((previous) => previous?.item.id === updated.id
+      ? { ...previous, item: { ...updated, orderTitle: previous.item.orderTitle }, message }
+      : previous);
   };
 
   const handleExportSingleOrderPos = (order: PurchaseOrder) => {
@@ -281,6 +316,9 @@ function AuthenticatedWorkspace({
   };
 
   const handleImportItems = async (items: PurchaseItem[], title: string, mode: ReceivingMode) => {
+    if (mode === 'replace' && !canDeleteOrder) {
+      throw new Error('仅经理有权替换已有进货单');
+    }
     const target = mode === 'new_order' ? undefined : selectedOrder ?? undefined;
     if (target && mode === 'replace' && !confirm(`确定替换「${target.title}」的全部明细和验货记录吗？`)) {
       return false;
@@ -311,6 +349,9 @@ function AuthenticatedWorkspace({
       }
     }, 100);
   };
+
+  const isQuickScan = workspace === 'receiving' && activeView === 'scan'
+    && hasPerm('receiving') && loadState === 'ready';
 
   return (
     <div className="h-[100dvh] w-full bg-slate-50 flex flex-col text-slate-900 overflow-hidden">
@@ -407,8 +448,8 @@ function AuthenticatedWorkspace({
       </header>
 
       {/* Independent Scrollable Content Viewport — keeps <nav> perpetually pinned at bottom */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain pb-24">
-        <main className="max-w-[1280px] w-full mx-auto px-3 sm:px-4 lg:px-6 py-3 sm:py-4 space-y-4 flex flex-col">
+      <div className={`flex-1 min-h-0 ${isQuickScan ? 'overflow-hidden pb-[calc(9.5rem+env(safe-area-inset-bottom))]' : 'overflow-y-auto overscroll-y-contain pb-24'}`}>
+        <main className={`max-w-[1280px] w-full mx-auto px-3 sm:px-4 lg:px-6 py-3 sm:py-4 space-y-4 flex flex-col ${isQuickScan ? 'h-full' : ''}`}>
           {!firstPermittedWorkspace && (
             <div className="bg-white rounded-xl border border-amber-200 p-8 text-center space-y-2">
               <ShieldAlert className="w-7 h-7 text-amber-600 mx-auto" />
@@ -442,27 +483,28 @@ function AuthenticatedWorkspace({
                   onExportOrderPos={handleExportSingleOrderPos}
                   onExportOrderAudit={handleExportSingleOrderAudit}
                   onAddNewOrder={() => setIsImportModalOpen(true)}
-                  onDeleteOrder={handleDeleteOrder}
+                  onDeleteOrder={canDeleteOrder ? handleDeleteOrder : undefined}
+                  deletingOrderId={deletingOrderId}
                 />
               )}
 
               {activeView === 'items' && selectedOrder && (
                 <div className="space-y-3 sm:space-y-4">
                   <div className="bg-white rounded-xl border border-slate-200 p-3 sm:p-4 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
+                    <div className="flex w-full min-w-0 items-start gap-2 sm:w-auto sm:flex-1 sm:gap-3">
                       <button
                         type="button"
                         onClick={() => setActiveView('orders')}
-                        className="p-2 text-slate-500 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold"
+                        className="p-2 text-slate-500 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors flex shrink-0 items-center gap-1 text-xs font-semibold whitespace-nowrap"
                         title="返回货单列表"
                       >
                         <ArrowLeft className="w-4 h-4" />
                         <span>返回货单列表</span>
                       </button>
-                      <span className="text-slate-300">|</span>
-                      <div>
-                        <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
-                          <span>{selectedOrder.title}</span>
+                      <span className="mt-1 shrink-0 text-slate-300">|</span>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-sm sm:text-base font-bold text-slate-900 flex flex-wrap items-start gap-x-2 gap-y-1">
+                          <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">{selectedOrder.title}</span>
                           {isOrderCompleted(selectedOrder) ? (
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                               已全数齐套
@@ -473,14 +515,14 @@ function AuthenticatedWorkspace({
                             </span>
                           )}
                         </h2>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
+                        <p className="text-[11px] text-slate-500 mt-0.5 [overflow-wrap:anywhere]">
                           供应商: {selectedOrder.supplier || '-'} · 共 {(Array.isArray(selectedOrder.items) ? selectedOrder.items : []).length} 款货物
                           {selectedOrder.completedAt && ` · 完成时间: ${selectedOrder.completedAt}`}
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 self-end sm:self-auto">
+                    <div className="flex shrink-0 items-center gap-2 self-end sm:self-auto">
                       <ExportDropdown
                         onExportPos={() => handleExportSingleOrderPos(selectedOrder)}
                         onExportAudit={() => handleExportSingleOrderAudit(selectedOrder)}
@@ -519,10 +561,11 @@ function AuthenticatedWorkspace({
               {activeView === 'scan' && (
                 <QuickScanView
                   items={allOrdersItems}
-                  onScanMatch={handleScanMatch}
+                  onScanMatch={handleQuickScan}
+                  onSaveShortage={handleQuickShortage}
                   onOpenItemModal={openItemDetail}
-                  lastScannedItem={lastScannedItem}
-                  onBackToOrders={() => setActiveView('orders')}
+                  results={quickScanResults}
+                  isDetailOpen={selectedItemForDetail !== null}
                 />
               )}
 
@@ -558,6 +601,7 @@ function AuthenticatedWorkspace({
       {/* Modals & Drawers */}
       <ImportModal
         isOpen={isImportModalOpen}
+        canReplaceOrder={canDeleteOrder}
         onClose={() => setIsImportModalOpen(false)}
         onImportItems={handleImportItems}
       />

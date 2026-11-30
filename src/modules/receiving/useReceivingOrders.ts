@@ -141,5 +141,9 @@ export function useReceivingOrders(storeId: number, visible: boolean) {
       saveLine(itemId, { changes, version, operationId: crypto.randomUUID() }),
     adjustLine: (itemId: string, delta: number, scan: boolean) =>
       saveLine(itemId, { delta, scan, operationId: crypto.randomUUID() }),
+    receiveExpected: (itemId: string) =>
+      saveLine(itemId, { receiveExpected: true, operationId: crypto.randomUUID() }),
+    saveShortage: (itemId: string, missingQty: number, version: number) =>
+      saveLine(itemId, { missingQty, version, operationId: crypto.randomUUID() }),
   };
 }

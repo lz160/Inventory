@@ -1,41 +1,57 @@
 import { Router } from 'express';
+import { canDeleteReceivingOrder } from '../../core/auth/permissions';
 import { getHostedStorePool } from '../../core/db/hostedSql';
-import { AppError, asyncHandler, conflictError, sendSuccess, serverError } from '../../core/http/envelope';
-import type { StoreSessionInfo } from '../../core/db/metaStore';
+import { AppError, asyncHandler, conflictError, forbiddenError, sendSuccess, serverError } from '../../core/http/envelope';
+import type { StoreSessionInfo, UserSessionInfo } from '../../core/db/metaStore';
 import { changeReceivingLine, deleteReceivingOrder, importReceivingOrder, listReceivingOrders } from './repository';
 import { receivingId, receivingVersion, validateReceivingImport, validateReceivingLineChange } from './validation';
 
 export function createReceivingRouter() {
   const router = Router();
 
-  router.use(asyncHandler(async (req, res, next) => {
+  router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const store = (req as typeof req & { storeSession?: StoreSessionInfo }).storeSession;
     if (!store || req.get('X-Store-Id') !== String(store.storeId)) {
-      throw conflictError('当前门店已切换，请刷新进货单后重试');
+      return next(conflictError('当前门店已切换，请刷新进货单后重试'));
     }
-    res.locals.receivingPool = await getHostedStorePool(store.storeId);
-    next();
+    res.locals.receivingStoreId = store.storeId;
+    return next();
+  });
+
+  router.get('/orders', asyncHandler(async (_req, res) => {
+    const pool = await getHostedStorePool(res.locals.receivingStoreId);
+    return sendSuccess(res, await listReceivingOrders(pool));
   }));
 
-  router.get('/orders', asyncHandler(async (_req, res) =>
-    sendSuccess(res, await listReceivingOrders(res.locals.receivingPool))
-  ));
-
-  router.post('/orders/import', asyncHandler(async (req, res) =>
-    sendSuccess(res, await importReceivingOrder(res.locals.receivingPool, validateReceivingImport(req.body)), 201)
-  ));
+  router.post('/orders/import', asyncHandler(async (req, res) => {
+    const input = validateReceivingImport(req.body);
+    const session = (req as typeof req & { userSession?: UserSessionInfo }).userSession;
+    if (input.mode === 'replace' && !canDeleteReceivingOrder(session?.user)) {
+      throw forbiddenError('仅经理有权替换已有进货单');
+    }
+    const pool = await getHostedStorePool(res.locals.receivingStoreId);
+    return sendSuccess(res, await importReceivingOrder(pool, input), 201);
+  }));
 
   router.delete('/orders/:id', asyncHandler(async (req, res) => {
-    await deleteReceivingOrder(res.locals.receivingPool, receivingId(req.params.id), receivingVersion(req.body?.version));
+    const session = (req as typeof req & { userSession?: UserSessionInfo }).userSession;
+    if (!canDeleteReceivingOrder(session?.user)) {
+      throw forbiddenError('仅经理有权删除进货单');
+    }
+    const orderId = receivingId(req.params.id);
+    const version = receivingVersion(req.body?.version);
+    const pool = await getHostedStorePool(res.locals.receivingStoreId);
+    await deleteReceivingOrder(pool, orderId, version);
     return sendSuccess(res, null);
   }));
 
-  router.patch('/lines/:id', asyncHandler(async (req, res) =>
-    sendSuccess(res, await changeReceivingLine(
-      res.locals.receivingPool, receivingId(req.params.id), validateReceivingLineChange(req.body)
-    ))
-  ));
+  router.patch('/lines/:id', asyncHandler(async (req, res) => {
+    const id = receivingId(req.params.id);
+    const input = validateReceivingLineChange(req.body);
+    const pool = await getHostedStorePool(res.locals.receivingStoreId);
+    return sendSuccess(res, await changeReceivingLine(pool, id, input));
+  }));
 
   router.use(((err, _req, _res, next) => {
     if (err instanceof AppError) return next(err);

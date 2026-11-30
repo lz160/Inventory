@@ -1,3 +1,4 @@
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '../../core/auth/passwordPolicy';
 import React, { useState } from 'react';
 import { Lock, Eye, EyeOff, Loader2, CheckCircle2, KeyRound } from 'lucide-react';
 import { useIms } from '../../context/ImsContext';
@@ -31,8 +32,8 @@ export const DbSettingsModule: React.FC = () => {
       setErrorMsg(lang === 'zh' ? '请输入当前密码' : 'Zadajte aktuálne heslo');
       return;
     }
-    if (newPassword.length < 4 || newPassword.length > 128) {
-      setErrorMsg(lang === 'zh' ? '新密码长度需为 4–128 位字符' : 'Nové heslo musí mať 4–128 znakov');
+    if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
+      setErrorMsg(lang === 'zh' ? `新密码长度需为 ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} 位字符` : `Nové heslo musí mať ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} znakov`);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -144,8 +145,8 @@ export const DbSettingsModule: React.FC = () => {
               }}
               placeholder={t('authPasswordPlaceholder')}
               required
-              minLength={4}
-              maxLength={128}
+              minLength={MIN_PASSWORD_LENGTH}
+              maxLength={MAX_PASSWORD_LENGTH}
               autoComplete="new-password"
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
             />
@@ -167,8 +168,8 @@ export const DbSettingsModule: React.FC = () => {
               }}
               placeholder={t('authConfirmPasswordPlaceholder')}
               required
-              minLength={4}
-              maxLength={128}
+              minLength={MIN_PASSWORD_LENGTH}
+              maxLength={MAX_PASSWORD_LENGTH}
               autoComplete="new-password"
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
             />

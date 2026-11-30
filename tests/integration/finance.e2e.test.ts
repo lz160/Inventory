@@ -81,7 +81,7 @@ describe('Finance Module & Director (经理) Role E2E Integration Tests', () => 
         body: JSON.stringify({
           username: 'director01',
           displayName: '总经理',
-          password: 'DirPass123!',
+          password: 'DirPass123!!',
           role: 'director',
           allStores: true,
           assignedStoreIds: [],
@@ -123,7 +123,7 @@ describe('Finance Module & Director (经理) Role E2E Integration Tests', () => 
       '/api/auth/login',
       {
         method: 'POST',
-        body: JSON.stringify({ username: 'director01', password: 'DirPass123!' }),
+        body: JSON.stringify({ username: 'director01', password: 'DirPass123!!' }),
       },
       null
     );
@@ -554,5 +554,68 @@ describe('Finance Module & Director (经理) Role E2E Integration Tests', () => 
     });
     assert.equal(delRes.status, 200);
     assert.equal(delRes.body.data.deleted, true);
+  });
+
+  it('isolates tax payments in list, delete, summaries and exports while preserving read-only legacy rows', async () => {
+    const secondStore = metaStore.createStore({ storeCode: 'TAX02', storeName: 'Second Tax Store' });
+    const scopedUser = metaStore.createUser({
+      username: 'scopedfinance',
+      displayName: 'Single Store Finance',
+      password: 'ScopedFinance123!',
+      role: 'director',
+      permissions: ['finance'],
+      allStores: false,
+      assignedStoreIds: [1],
+    });
+    const scopedToken = metaStore.createUserSession(scopedUser.id, 1).token;
+    const legacyId = Number(financeStore.db.prepare(`
+      INSERT INTO tax_payments (period_month, tax_type, amount, note)
+      VALUES ('2026-12', 'VAT', 999, 'Legacy record')
+    `).run().lastInsertRowid);
+    const created = await reqJson('/api/finance/tax-payments', {
+      method: 'POST',
+      body: JSON.stringify({
+        store_id: secondStore.id, period_month: '2026-12', tax_type: 'VAT', amount: 22,
+      }),
+    }, scopedToken);
+    assert.equal(created.status, 201);
+
+    financeStore.commitPaymentOrderBatch(secondStore.id, [{
+      category: 'tax', amount: 77, payment_date: '2026-12-09', recipient_name: 'Tax Office',
+    }]);
+    const [secondTax] = financeStore.listTaxPayments({ storeIds: [secondStore.id] });
+    assert.equal(secondTax.amount, 77);
+
+    const list = await reqJson('/api/finance/tax-payments', {}, scopedToken);
+    assert.equal(list.status, 200);
+    const december = list.body.data.rows.filter((row: { period_month: string }) => row.period_month === '2026-12');
+    assert.deepEqual(december.map((row: { id: number }) => row.id), [created.body.data.id]);
+    assert.equal((await reqJson(`/api/finance/tax-payments/${secondTax.id}`, { method: 'DELETE' }, scopedToken)).status, 404);
+    assert.equal((await reqJson(`/api/finance/tax-payments/${legacyId}`, { method: 'DELETE' })).status, 404);
+    assert.equal((await reqJson('/api/finance/tax-payments/legacy', {}, scopedToken)).status, 403);
+    const legacy = await reqJson('/api/finance/tax-payments/legacy');
+    assert.equal(legacy.status, 200);
+    assert.deepEqual(legacy.body.data.rows.map((row: { id: number }) => row.id), [legacyId]);
+
+    const range = 'from=2026-12-01&to=2026-12-31';
+    for (const { token, scope, total } of [
+      { token: scopedToken, scope: 'all', total: 22 },
+      { token: directorToken, scope: 'current', total: 22 },
+      { token: directorToken, scope: 'all', total: 99 },
+    ]) {
+      const params = `${range}&storeScope=${scope}`;
+      const summary = await reqJson(`/api/finance/summary?${params}`, {}, token);
+      assert.equal(summary.status, 200);
+      assert.equal(summary.body.data.kpis.taxPaymentsTotal, total);
+      const exported = await fetch(`${baseUrl}/api/finance/export?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(exported.status, 200);
+      const workbook = XLSX.read(Buffer.from(await exported.arrayBuffer()), { type: 'buffer' });
+      const rows = XLSX.utils.sheet_to_json<{ 指标: string; 数值: number }>(workbook.Sheets['收支总结']);
+      assert.equal(rows.find((row) => row.指标 === '税款缴纳合计 (EUR)')?.数值, total);
+    }
+
+    assert.equal((await reqJson(`/api/finance/tax-payments/${created.body.data.id}`, { method: 'DELETE' }, scopedToken)).status, 200);
   });
 });

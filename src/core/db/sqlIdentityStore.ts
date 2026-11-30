@@ -6,7 +6,7 @@ import { getHostedIdentityPool, hostedKey } from './hostedSql';
 import type { IdentityStore } from './identityStore';
 import {
   hashStorePassword, verifyUserPasswordHash,
-  type DbOverrideRow, type DbOverrideTarget, type StoreRecord, type UserRecord,
+  type DbOverrideRow, type DbOverrideTarget, type StoreRecord, type UserRecord, type UserSessionInfo,
 } from './metaStore';
 
 type Db = sql.ConnectionPool | sql.Transaction;
@@ -95,6 +95,12 @@ export class SqlIdentityStore implements IdentityStore {
   async assertReady() {
     if (!(await this.countUsers())) throw new Error('Hosted identity database has no users');
     const pool = await getHostedIdentityPool();
+    const schema = await identityQuery<{ passwordVerifiedColumn: number | null }>(
+      pool, "SELECT COL_LENGTH(N'dbo.user_sessions', N'password_verified_at') AS passwordVerifiedColumn"
+    );
+    if (schema.recordset[0]?.passwordVerifiedColumn !== 24) {
+      throw new Error('Hosted identity schema requires migrations/005_hosted_session_reauth.sql');
+    }
     const { recordset } = await identityQuery<{ store_id: number; target: DbOverrideTarget; config_ciphertext: string }>(
       pool, 'SELECT store_id, target, config_ciphertext FROM dbo.store_db_configs'
     );
@@ -309,30 +315,39 @@ export class SqlIdentityStore implements IdentityStore {
   }
 
   async verifyUserPassword(id: number, password: string) {
+    return (await this.verifyUserPasswordForUnlock(id, password)) !== null;
+  }
+
+  async verifyUserPasswordForUnlock(id: number, password: string): Promise<string | null> {
     const { recordset } = await identityQuery<{ password_hash: string }>(
       await getHostedIdentityPool(), 'SELECT password_hash FROM dbo.users WHERE id = @id AND is_active = 1', { id }
     );
-    return verifyUserPasswordHash(password, recordset[0]?.password_hash);
+    const hash = recordset[0]?.password_hash;
+    return (await verifyUserPasswordHash(password, hash)) ? hash ?? null : null;
   }
 
   async createUserSession(userId: number, activeStoreId: number | null = null, verifiedHash?: string) {
     const token = randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const started = Date.now();
+    const verifiedAt = new Date(started).toISOString();
+    const expiresAt = new Date(started + 7 * 24 * 60 * 60 * 1000).toISOString();
     const { rowsAffected } = await identityQuery(await getHostedIdentityPool(), `
-      DELETE FROM dbo.user_sessions WHERE expires_at <= @now;
-      INSERT INTO dbo.user_sessions (token_hash, user_id, active_store_id, expires_at)
-        SELECT @hash, id, @activeStoreId, @expiresAt FROM dbo.users WITH (UPDLOCK, HOLDLOCK)
+      DELETE FROM dbo.user_sessions WHERE expires_at <= @verifiedAt;
+      INSERT INTO dbo.user_sessions (token_hash, user_id, active_store_id, expires_at, password_verified_at)
+        SELECT @hash, id, @activeStoreId, @expiresAt, @verifiedAt FROM dbo.users WITH (UPDLOCK, HOLDLOCK)
         WHERE id = @userId AND is_active = 1 AND (@verifiedHash IS NULL OR password_hash = @verifiedHash);
-    `, { hash: tokenHash(token), userId, activeStoreId, expiresAt, now: now(), verifiedHash: verifiedHash ?? null });
+    `, { hash: tokenHash(token), userId, activeStoreId, expiresAt, verifiedAt, verifiedHash: verifiedHash ?? null });
     if (!rowsAffected[1]) throw unauthorizedError('账号或密码错误，或账号已被停用');
-    return { token, expiresAt };
+    return { token, expiresAt, verifiedAt };
   }
 
-  async verifyUserSessionToken(token: string) {
+  async verifyUserSessionToken(token: string): Promise<UserSessionInfo | null> {
     if (!/^[a-f0-9]{64}$/.test(token)) return null;
     const pool = await getHostedIdentityPool();
-    const { recordset } = await identityQuery<UserRow & { active_store_id: number | null; expires_at: string }>(pool, `
-      SELECT u.*, s.active_store_id, s.expires_at
+    const { recordset } = await identityQuery<UserRow & {
+      active_store_id: number | null; expires_at: string; password_verified_at: string | null;
+    }>(pool, `
+      SELECT u.*, s.active_store_id, s.expires_at, s.password_verified_at
       FROM dbo.user_sessions s JOIN dbo.users u ON u.id = s.user_id
       WHERE s.token_hash = @hash AND s.expires_at > @now AND u.is_active = 1
     `, { hash: tokenHash(token), now: now() });
@@ -340,7 +355,28 @@ export class SqlIdentityStore implements IdentityStore {
     if (!row) return null;
     const [user] = await this.hydrate(pool, [row]);
     const availableStores = filterAccessibleStores(user, await this.listStores());
-    return { user, availableStores, activeStore: availableStores.find((store) => store.id === row.active_store_id) ?? null, expiresAt: row.expires_at };
+    return {
+      user, availableStores,
+      activeStore: availableStores.find((store) => store.id === row.active_store_id) ?? null,
+      expiresAt: row.expires_at,
+      passwordVerifiedAt: row.password_verified_at,
+    };
+  }
+
+  async markSessionPasswordVerified(token: string, userId: number, verifiedHash: string) {
+    if (!/^[a-f0-9]{64}$/.test(token) || !verifiedHash) return null;
+    return identityTransaction(await getHostedIdentityPool(), async (tx) => {
+      await identityWriteLock(tx);
+      const verifiedAt = now();
+      const { recordset } = await identityQuery<{ verifiedAt: string }>(tx, `
+        UPDATE s SET password_verified_at = @verifiedAt
+        OUTPUT inserted.password_verified_at AS verifiedAt
+        FROM dbo.user_sessions AS s JOIN dbo.users AS u ON u.id = s.user_id
+        WHERE s.token_hash = @tokenHash AND s.user_id = @userId AND s.expires_at > @verifiedAt
+          AND u.is_active = 1 AND u.password_hash = @verifiedHash;
+      `, { tokenHash: tokenHash(token), userId, verifiedHash, verifiedAt });
+      return recordset[0] ?? null;
+    });
   }
 
   async setSessionActiveStore(token: string, storeId: number | null) {

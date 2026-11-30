@@ -7,6 +7,7 @@ type IdentityMethod =
   | 'countUsers' | 'listUsers' | 'getUserById' | 'getUserByUsername'
   | 'countActiveAdminsWithUserMgmt' | 'createUser' | 'updateUser' | 'deleteUser'
   | 'authenticateUser' | 'verifyUserPassword' | 'createUserSession'
+  | 'verifyUserPasswordForUnlock' | 'markSessionPasswordVerified'
   | 'verifyUserSessionToken' | 'setSessionActiveStore' | 'revokeUserSessionToken'
   | 'getDbOverride' | 'upsertDbOverride' | 'clearAllDbOverrides';
 

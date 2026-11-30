@@ -72,6 +72,7 @@ export interface UserSessionInfo {
   activeStore: StoreRecord | null;
   availableStores: StoreRecord[];
   expiresAt: string;
+  passwordVerifiedAt?: string | null;
 }
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -210,7 +211,8 @@ export class MetaStore {
         user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         active_store_id INTEGER NULL REFERENCES stores(id) ON DELETE SET NULL,
         created_at      TEXT NOT NULL,
-        expires_at      TEXT NOT NULL
+        expires_at      TEXT NOT NULL,
+        password_verified_at TEXT NULL
       );
 
       CREATE INDEX IF NOT EXISTS IX_user_sessions_user_id ON user_sessions(user_id);
@@ -225,8 +227,12 @@ export class MetaStore {
         sort_order = excluded.sort_order
     `);
 
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      const sessionColumns = this.db.prepare('PRAGMA table_info(user_sessions)').all();
+      if (!sessionColumns.some((column) => column.name === 'password_verified_at')) {
+        this.db.exec('ALTER TABLE user_sessions ADD COLUMN password_verified_at TEXT NULL');
+      }
       for (const cat of CATEGORY_DICTIONARY) {
         upsertCat.run(cat.code, cat.name_sk, cat.name_zh, cat.sort_order);
       }
@@ -824,13 +830,20 @@ export class MetaStore {
   }
 
   async verifyUserPassword(userId: number, password: string): Promise<boolean> {
-    const row = this.db
-      .prepare(`SELECT password_hash, is_active FROM users WHERE id = ?`)
-      .get(userId) as any;
-    return verifyUserPasswordHash(password, row?.is_active ? row.password_hash : undefined);
+    return (await this.verifyUserPasswordForUnlock(userId, password)) !== null;
   }
 
-  createUserSession(userId: number, activeStoreId: number | null = null, verifiedHash?: string): { token: string; expiresAt: string } {
+  async verifyUserPasswordForUnlock(userId: number, password: string): Promise<string | null> {
+    const row = this.db
+      .prepare(`SELECT password_hash FROM users WHERE id = ? AND is_active = 1`)
+      .get(userId) as { password_hash: string } | undefined;
+    const hash = row?.password_hash;
+    return (await verifyUserPasswordHash(password, hash)) ? hash ?? null : null;
+  }
+
+  createUserSession(
+    userId: number, activeStoreId: number | null = null, verifiedHash?: string
+  ): { token: string; expiresAt: string; verifiedAt: string } {
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     const expiresAt = new Date(now + SESSION_TTL_MS).toISOString();
@@ -840,14 +853,16 @@ export class MetaStore {
     this.db.prepare(`DELETE FROM user_sessions WHERE expires_at <= ?`).run(nowIso);
     const result = this.db
       .prepare(
-        `INSERT INTO user_sessions (token_hash, user_id, active_store_id, created_at, expires_at)
-         SELECT ?, id, ?, ?, ? FROM users
+        `INSERT INTO user_sessions (
+           token_hash, user_id, active_store_id, created_at, expires_at, password_verified_at
+         )
+         SELECT ?, id, ?, ?, ?, ? FROM users
          WHERE id = ? AND is_active = 1 AND (? IS NULL OR password_hash = ?)`
       )
-      .run(tokenHash, activeStoreId, nowIso, expiresAt, userId, verifiedHash ?? null, verifiedHash ?? null);
+      .run(tokenHash, activeStoreId, nowIso, expiresAt, nowIso, userId, verifiedHash ?? null, verifiedHash ?? null);
     if (!result.changes) throw unauthorizedError('账号或密码错误，或账号已被停用');
 
-    return { token, expiresAt };
+    return { token, expiresAt, verifiedAt: nowIso };
   }
 
   verifyUserSessionToken(token: string): UserSessionInfo | null {
@@ -856,7 +871,7 @@ export class MetaStore {
     const nowIso = new Date().toISOString();
     const row = this.db
       .prepare(
-        `SELECT u.id AS user_id, sess.active_store_id, sess.expires_at
+        `SELECT u.id AS user_id, sess.active_store_id, sess.expires_at, sess.password_verified_at
          FROM user_sessions sess
          JOIN users u ON u.id = sess.user_id
          WHERE sess.token_hash = ? AND sess.expires_at > ? AND u.is_active = 1`
@@ -881,7 +896,19 @@ export class MetaStore {
       activeStore,
       availableStores,
       expiresAt: String(row.expires_at),
+      passwordVerifiedAt: row.password_verified_at,
     };
+  }
+
+  markSessionPasswordVerified(token: string, userId: number, verifiedHash: string): { verifiedAt: string } | null {
+    if (!token || !verifiedHash) return null;
+    const verifiedAt = new Date().toISOString();
+    const result = this.db.prepare(`
+      UPDATE user_sessions SET password_verified_at = ?
+      WHERE token_hash = ? AND user_id = ? AND expires_at > ?
+        AND EXISTS (SELECT 1 FROM users WHERE id = user_sessions.user_id AND is_active = 1 AND password_hash = ?)
+    `).run(verifiedAt, hashSessionToken(token.trim()), userId, verifiedAt, verifiedHash);
+    return result.changes ? { verifiedAt } : null;
   }
 
   setSessionActiveStore(token: string, storeId: number | null): void {

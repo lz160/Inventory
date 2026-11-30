@@ -14,6 +14,7 @@ import type { DbOverrideTarget } from '../src/core/db/metaStore';
 
 const schema = (name: string) => readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
 const identitySchema = schema('003_hosted_identity.sql');
+const identityReauthSchema = schema('005_hosted_session_reauth.sql');
 const identityTables = ['stores', 'users', 'user_stores', 'user_sessions', 'store_db_configs'];
 const storeTables = ['ReceivingOrder', 'ReceivingLine', 'ReceivingOperation', 'product_meta'];
 const literal = (value: string) => "N'" + value.replaceAll("'", "''") + "'";
@@ -162,7 +163,10 @@ async function main() {
     const identity = await adminPool(identityDbName);
     try {
       if (command === 'init') {
-        await identityTransaction(identity, async (tx) => { await tx.request().batch(identitySchema); });
+        await identityTransaction(identity, async (tx) => {
+          await tx.request().batch(identitySchema);
+          await tx.request().batch(identityReauthSchema);
+        });
         await grantAccess(identity, identityLogin, identityTables);
       }
       if (command === 'migrate-identity') {

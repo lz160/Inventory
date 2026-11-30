@@ -8,6 +8,7 @@ import { MetaStore } from '../../src/core/db/metaStore';
 import { SqliteSandbox } from '../../src/core/db/sqliteSandbox';
 import { apiErrorMiddleware } from '../../src/core/http/envelope';
 import { FinanceStore } from '../../src/modules/finance/store';
+import type { UserRole } from '../../src/core/auth/permissions';
 
 const browserHeader = { 'X-IMS-Browser': '1', 'Sec-Fetch-Site': 'same-origin' };
 const login = { username: 'receiver', password: 'local-only-test-pass' };
@@ -25,13 +26,14 @@ test('login locks repeated failures by normalized account and returns a retry in
   assert.equal(limited.headers.get('Set-Cookie'), null);
 });
 
-async function startFixture(secure: boolean) {
+async function startFixture(secure: boolean, role: UserRole = 'staff') {
   const metaStore = new MetaStore(':memory:');
   const store = metaStore.createStore({ storeCode: 'TEST', storeName: 'Browser Test Store' });
   const other = metaStore.createStore({ storeCode: 'OTHER', storeName: 'Restricted Store' });
   metaStore.createUser({
-    ...login, displayName: 'Receiving User', role: 'staff',
-    permissions: ['receiving'], isActive: true, allStores: false, assignedStoreIds: [store.id],
+    ...login, displayName: 'Receiving User', role,
+    permissions: role === 'admin' ? ['user_mgmt'] : ['receiving'],
+    isActive: true, allStores: false, assignedStoreIds: [store.id],
   });
 
   const app = express();
@@ -77,6 +79,60 @@ async function startFixture(secure: boolean) {
       server.close((error) => error ? reject(error) : resolve());
     }),
   };
+}
+
+for (const role of ['admin', 'director', 'manager', 'staff'] as const) {
+  test(`hourly password recheck applies to the correct roles (${role})`, async (t) => {
+    const started = Date.now();
+    const hour = 60 * 60 * 1000;
+    t.mock.timers.enable({ apis: ['Date'], now: started });
+    const { request, base, store, close } = await startFixture(false, role);
+    t.after(close);
+    const browser = { ...browserHeader, Origin: base };
+    const signedIn = await request('/api/auth/login', 'POST', browser, login);
+    assert.equal(signedIn.status, 200);
+    const cookie = signedIn.headers.get('Set-Cookie')!.split(';')[0];
+    const { data: loginState } = await signedIn.json();
+    assert.equal(loginState.reauthRequired, false);
+    assert.equal(loginState.reauthAt, role === 'staff' ? null : new Date(started + hour).toISOString());
+    const headers = { ...browser, Cookie: cookie };
+    if (role !== 'admin') {
+      assert.equal((await request('/api/auth/select-store', 'POST', headers, { storeId: store.id })).status, 200);
+    }
+    const operate = () => role === 'admin' ? request('/api/users', 'GET', headers)
+      : request('/api/parse-invoice', 'POST', headers);
+    const normalStatus = role === 'admin' ? 200 : 204;
+    t.mock.timers.setTime(started + hour - 1);
+    assert.equal((await operate()).status, normalStatus);
+    t.mock.timers.setTime(started + hour);
+    const { data: status } = await (await request('/api/auth/status', 'GET', headers)).json();
+    assert.equal(status.authenticated, true);
+    assert.equal(status.reauthRequired, role !== 'staff');
+    assert.equal(status.currentStore?.id ?? null, role === 'admin' ? null : store.id);
+    if (role === 'staff') {
+      assert.equal((await operate()).status, normalStatus);
+      return;
+    }
+
+    const locked = await operate();
+    assert.equal(locked.status, 423);
+    assert.equal((await locked.json()).code, 42300);
+    const unlock = (password: string, requestHeaders = headers) =>
+      request('/api/auth/unlock', 'POST', requestHeaders, { password });
+    assert.equal((await unlock(login.password, { ...headers, Origin: 'https://other.example' })).status, 403);
+    assert.equal((await unlock('incorrect-password')).status, 422);
+    assert.equal((await operate()).status, 423);
+    const unlocked = await unlock(login.password);
+    assert.equal(unlocked.status, 200);
+    assert.equal(unlocked.headers.get('Set-Cookie'), null);
+    assert.equal((await unlocked.json()).data.reauthAt, new Date(started + 2 * hour).toISOString());
+    assert.equal((await operate()).status, normalStatus);
+
+    t.mock.timers.setTime(started + 2 * hour);
+    assert.equal((await operate()).status, 423);
+    assert.equal((await request('/api/auth/logout', 'POST', headers)).status, 200);
+    assert.equal((await unlock(login.password)).status, 401);
+  });
 }
 
 test('browser session restores assigned store after refresh and logout revokes the token', async (t) => {

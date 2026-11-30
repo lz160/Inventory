@@ -31,6 +31,7 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
       activeStore: storeId ? store(storeId) : null,
       availableStores: [store(a), store(b)],
       expiresAt: now,
+      passwordVerifiedAt: now,
       user: {
         id: 1, username: 'sandbox', displayName: 'SQL test user', role,
         permissions: receiving ? ['receiving'] : ['stocktake'], isActive: true,

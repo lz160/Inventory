@@ -17,9 +17,19 @@ export function setImsRequestStoreId(storeId: number | null): void {
 }
 
 let unauthorizedHandler: (() => void) | null = null;
+let reauthRequiredHandler: (() => void) | null = null;
+let authResponseVersion = 0;
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
+}
+
+export function setReauthRequiredHandler(fn: (() => void) | null): void {
+  reauthRequiredHandler = fn;
+}
+
+export function invalidateImsAuthResponses(): void {
+  authResponseVersion++;
 }
 
 export function getAuthHeaders(extraHeaders?: HeadersInit): Headers {
@@ -62,37 +72,35 @@ export function parseImsEnvelope<T>(status: number, ok: boolean, text: string): 
   return payload.data as T;
 }
 
+export async function imsRequest(url: string, options: RequestInit = {}): Promise<Response> {
+  const version = authResponseVersion;
+  const response = await fetch(url, {
+    ...options,
+    credentials: 'same-origin',
+    headers: getAuthHeaders(options.headers),
+  });
+  if (version === authResponseVersion && !options.signal?.aborted) {
+    if (response.status === 423) {
+      reauthRequiredHandler?.();
+    } else if (response.status === 401 &&
+      !['/api/auth/login', '/api/auth/bootstrap', '/api/auth/status'].includes(url)) {
+      unauthorizedHandler?.();
+    }
+  }
+  return response;
+}
+
 export async function imsFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = getAuthHeaders(options.headers);
+  const headers = new Headers(options.headers);
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-
-  const res = await fetch(url, {
-    ...options,
-    credentials: 'same-origin',
-    headers,
-  });
-
-  const text = await res.text();
-
-  if (res.status === 401 &&
-    !['/api/auth/login', '/api/auth/bootstrap', '/api/auth/status'].includes(url)) {
-    unauthorizedHandler?.();
-  }
-
-  return parseImsEnvelope<T>(res.status, res.ok, text);
+  const response = await imsRequest(url, { ...options, headers });
+  return parseImsEnvelope<T>(response.status, response.ok, await response.text());
 }
 
 export async function downloadImsXlsx(url: string, fallbackFilename: string): Promise<void> {
-  const res = await fetch(url, {
-    headers: getAuthHeaders(),
-    credentials: 'same-origin',
-  });
-
-  if (res.status === 401) {
-    unauthorizedHandler?.();
-  }
+  const res = await imsRequest(url);
 
   if (!res.ok) {
     let msg = `导出失败 (HTTP ${res.status})`;

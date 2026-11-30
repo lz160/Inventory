@@ -36,6 +36,7 @@ import {
   validateCustomMssqlConfig,
 } from './core/db/pool';
 import {
+  AppError,
   apiErrorMiddleware,
   asyncHandler,
   conflictError,
@@ -112,6 +113,23 @@ function readRequestSession(req: Request, options: BrowserSessionOptions) {
     : { token: readBrowserSession(req, options), source: 'cookie' as const };
 }
 
+const PASSWORD_REAUTH_MS = 60 * 60 * 1000;
+
+function requiresHourlyPassword(role: UserRole | undefined): boolean {
+  return role === 'admin' || role === 'director' || role === 'manager';
+}
+
+function passwordReauthState(role?: UserRole, verifiedAt?: string | null) {
+  if (!requiresHourlyPassword(role)) return { reauthRequired: false, reauthAt: null };
+  const verifiedAtMs = verifiedAt ? Date.parse(verifiedAt) : NaN;
+  const now = Date.now();
+  if (!Number.isFinite(verifiedAtMs) || verifiedAtMs > now) {
+    return { reauthRequired: true, reauthAt: null };
+  }
+  const deadline = verifiedAtMs + PASSWORD_REAUTH_MS;
+  return { reauthRequired: now >= deadline, reauthAt: new Date(deadline).toISOString() };
+}
+
 export function createUserAuthMiddleware(
   metaStore: IdentityStore,
   browserSession = browserSessionOptions(process.env.NODE_ENV === 'production')
@@ -125,6 +143,9 @@ export function createUserAuthMiddleware(
     }
     if (source === 'cookie' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       requireBrowserMutation(req, browserSession);
+    }
+    if (passwordReauthState(session.user.role, session.passwordVerifiedAt).reauthRequired) {
+      throw new AppError(423, 42300, '工作台已锁定，请输入登录密码解锁');
     }
     (req as any).userSession = session;
     (req as any)._authToken = token;
@@ -363,6 +384,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       initialized: (await metaStore.countUsers()) > 0,
       hasStores: (await metaStore.countStores()) > 0,
       authenticated: Boolean(session),
+      ...passwordReauthState(session?.user.role, session?.passwordVerifiedAt),
       user: session ? session.user : null,
       currentStore: session?.activeStore
         ? {
@@ -425,6 +447,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
         {
           ...(browser ? {} : { token: session.token }),
           expiresAt: session.expiresAt,
+          ...passwordReauthState(adminUser.role, session.verifiedAt),
           user: adminUser,
           currentStore: null,
           availableStores: availableStores.map((s) => ({
@@ -466,6 +489,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       sendSuccess(res, {
         ...(browser ? {} : { token: session.token }),
         expiresAt: session.expiresAt,
+        ...passwordReauthState(user.role, session.verifiedAt),
         user,
         currentStore: null,
         availableStores: availableStores.map((s) => ({
@@ -476,6 +500,23 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       });
     })
   );
+
+  app.post('/api/auth/unlock', asyncHandler(async (req, res) => {
+    const { token, source } = readRequestSession(req, browserSession);
+    const session = token ? await metaStore.verifyUserSessionToken(token) : null;
+    if (!session) throw unauthorizedError('未登录或账户会话已过期，请先登录');
+    if (source === 'cookie') requireBrowserMutation(req, browserSession);
+    if (!requiresHourlyPassword(session.user.role)) throw forbiddenError('当前账户无需解锁');
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!password || password.length > MAX_PASSWORD_LENGTH) throw validationError('请输入当前登录密码');
+    const verifiedHash = await verifyCredential(req, res, session.user.username,
+      () => metaStore.verifyUserPasswordForUnlock(session.user.id, password));
+    if (!verifiedHash) throw validationError('登录密码不正确');
+    const updated = await metaStore.markSessionPasswordVerified(token, session.user.id, verifiedHash);
+    if (!updated) throw unauthorizedError('账户会话已变更，请重新登录');
+    return sendSuccess(res, { reauthAt: new Date(Date.parse(updated.verifiedAt) + PASSWORD_REAUTH_MS).toISOString() });
+  }));
 
   app.post(
     '/api/auth/select-store',

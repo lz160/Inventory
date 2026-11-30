@@ -3,7 +3,7 @@ import { X, Upload, FileText, Sparkles, AlertCircle, Copy, Check, FileSpreadshee
 import { importWorkbook, MAX_WORKBOOK_BYTES } from '../modules/excel/importWorkbook';
 import { assertNotPurchaseAuditReport, parseImportText, PURCHASE_IMPORT_HEADERS, PurchaseItem, getSamplePurchaseItems } from '../utils/reconciliation';
 import { SupplierImportModal } from './SupplierImportModal';
-import { getAuthHeaders } from '../utils/imsApi';
+import { imsRequest } from '../utils/imsApi';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -110,15 +110,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setImportError(null);
     try {
       assertNotPurchaseAuditReport(rawText.trimStart().split(/\r?\n/, 1)[0]);
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/parse-invoice', {
+      const res = await imsRequest('/api/parse-invoice', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: rawText }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'AI解析失败');
+        throw new Error(data.error || data.message || 'AI解析失败');
       }
       if (Array.isArray(data.items) && data.items.length > 0) {
         const mapped: PurchaseItem[] = data.items.map((it: any, idx: number) => ({

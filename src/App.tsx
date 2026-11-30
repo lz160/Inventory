@@ -31,6 +31,7 @@ import { AdminWorkspace } from './components/ims/AdminWorkspace';
 import { StoreLoginScreen } from './components/ims/StoreLoginScreen';
 import { StoreSelectScreen } from './components/ims/StoreSelectScreen';
 import { StoreSwitchModal } from './components/ims/StoreSwitchModal';
+import { SessionUnlockDialog } from './components/ims/SessionUnlockDialog';
 import {
   ModuleSelectScreen,
   ModuleSelectionTarget,
@@ -56,7 +57,7 @@ function AuthenticatedWorkspace({
   initialModuleSelection?: ModuleSelectionTarget | null;
   onBackToModuleSelect?: () => void;
 }) {
-  const { lang, toggleLang, t, user, hasPerm, registerSettingsNavigator, showToast } = useIms();
+  const { lang, toggleLang, t, user, hasPerm, registerSettingsNavigator, showToast, reauthRequired } = useIms();
   const canDeleteOrder = canDeleteReceivingOrder(user);
   const firstPermittedWorkspace = getFirstPermittedWorkspace(user);
   const moduleDomain = initialModuleSelection?.domain;
@@ -69,7 +70,7 @@ function AuthenticatedWorkspace({
   });
   const [isSwitchModalOpen, setIsSwitchModalOpen] = useState(false);
   const { orders, loadState, refresh, saveImport, removeOrder, editLine, adjustLine, receiveExpected, saveShortage } =
-    useReceivingOrders(currentStore.id, workspace === 'receiving' && hasPerm('receiving'));
+    useReceivingOrders(currentStore.id, !reauthRequired && workspace === 'receiving' && hasPerm('receiving'));
 
   // Keep workspace within permitted bounds when permissions update
   useEffect(() => {
@@ -647,7 +648,7 @@ function AppGate() {
   }
 
   if (user.role === 'admin') {
-    return <AdminWorkspace />;
+    return <AdminWorkspace key={user.id} />;
   }
 
   if (!currentStore) {
@@ -667,7 +668,7 @@ function AppGate() {
 
     return (
       <AuthenticatedWorkspace
-        key={`${currentStore.id}-${moduleSelection.domain}`}
+        key={`${user.id}-${currentStore.id}-${moduleSelection.domain}`}
         currentStore={currentStore}
         initialModuleSelection={moduleSelection}
         onBackToModuleSelect={() => setModuleSelection(null)}
@@ -675,13 +676,74 @@ function AppGate() {
     );
   }
 
-  return <AuthenticatedWorkspace key={currentStore.id} currentStore={currentStore} />;
+  return <AuthenticatedWorkspace key={`${user.id}-${currentStore.id}`} currentStore={currentStore} />;
+}
+
+interface SessionWorkspaceProps {
+  userId: number | null;
+  locked: boolean;
+}
+
+class SessionWorkspace extends React.Component<SessionWorkspaceProps> {
+  private workspaceOwner: number | null = null;
+  private focusTarget: HTMLElement | null = null;
+  private focusFrame = 0;
+
+  componentDidMount() {
+    if (!this.props.locked) this.workspaceOwner = this.props.userId;
+  }
+
+  getSnapshotBeforeUpdate(previous: SessionWorkspaceProps) {
+    // Applying inert and opening a modal can clear the active element during the DOM update.
+    const active = document.activeElement;
+    return this.props.locked && !previous.locked && active instanceof HTMLElement ? active : null;
+  }
+
+  componentDidUpdate(previous: SessionWorkspaceProps, _state: unknown, snapshot: HTMLElement | null) {
+    if (this.props.locked) {
+      if (!previous.locked) {
+        window.cancelAnimationFrame(this.focusFrame);
+        this.focusTarget = snapshot;
+      }
+      return;
+    }
+
+    this.workspaceOwner = this.props.userId;
+    if (!previous.locked) return;
+    const target = this.focusTarget;
+    this.focusTarget = null;
+    if (this.props.userId === null || previous.userId !== this.props.userId || !target?.isConnected) return;
+    this.focusFrame = window.requestAnimationFrame(() => {
+      if (target.isConnected) target.focus({ preventScroll: true });
+    });
+  }
+
+  componentWillUnmount() {
+    window.cancelAnimationFrame(this.focusFrame);
+  }
+
+  render() {
+    const { userId, locked } = this.props;
+    return (
+      <>
+        <div inert={locked} aria-hidden={locked || undefined} className={locked ? 'opacity-0' : undefined}>
+          {(!locked || this.workspaceOwner === userId) && <AppGate />}
+        </div>
+        {locked && <SessionUnlockDialog />}
+      </>
+    );
+  }
+}
+
+function AppSessionGate() {
+  const { user, reauthRequired } = useIms();
+  return <SessionWorkspace userId={user?.id ?? null} locked={reauthRequired} />;
 }
 
 export default function App() {
   return (
     <ImsProvider>
-      <AppGate />
+      <AppSessionGate />
     </ImsProvider>
   );
 }

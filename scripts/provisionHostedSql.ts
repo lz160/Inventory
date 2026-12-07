@@ -16,7 +16,7 @@ const schema = (name: string) => readFileSync(new URL(`../migrations/${name}`, i
 const identitySchema = schema('003_hosted_identity.sql');
 const identityReauthSchema = schema('005_hosted_session_reauth.sql');
 const identityTables = ['stores', 'users', 'user_stores', 'user_sessions', 'store_db_configs'];
-const storeTables = ['ReceivingOrder', 'ReceivingLine', 'ReceivingOperation', 'product_meta'];
+const storeTables = ['ReceivingOrder', 'ReceivingLine', 'ReceivingOperation', 'ReceivingPending', 'ReceivingArrival', 'ReceivingStoreFailure', 'product_meta'];
 const literal = (value: string) => "N'" + value.replaceAll("'", "''") + "'";
 
 async function adminPool(database = 'master') {
@@ -56,6 +56,12 @@ async function provisionStore(master: sql.ConnectionPool, id: number) {
   try {
     await identityTransaction(pool, async (tx) => {
       await tx.request().batch(schema('004_hosted_receiving.sql'));
+      await tx.request().batch(schema('006_hosted_receiving_pending.sql'));
+      await tx.request().batch(schema('007_hosted_receiving_previous_store_price.sql'));
+      await tx.request().batch(schema('009_hosted_receiving_store_import_price.sql'));
+      await tx.request().batch(schema('010_hosted_receiving_arrival.sql'));
+      await tx.request().batch(schema('011_hosted_receiving_direct_store_import.sql'));
+      await tx.request().batch(schema('012_hosted_receiving_store_failure.sql'));
     });
     await initializeHostedProductMetadata(pool);
     await grantAccess(pool, user, storeTables);
@@ -147,8 +153,8 @@ async function migrateLegacyIdentity(pool: sql.ConnectionPool, filename: string)
 
 async function main() {
   const [command, argument] = process.argv.slice(2);
-  if (!['init', 'sync-stores', 'provision-store', 'migrate-identity'].includes(command || '')) {
-    throw new Error('Usage: provisionHostedSql.ts init | sync-stores | provision-store <id> | migrate-identity <sqlite-file>');
+  if (!['init', 'sync-stores', 'provision-store', 'migrate-identity', 'upgrade-store-failures'].includes(command || '')) {
+    throw new Error('Usage: provisionHostedSql.ts init | sync-stores | provision-store <id> | migrate-identity <sqlite-file> | upgrade-store-failures');
   }
   const master = await adminPool();
   try {
@@ -162,6 +168,24 @@ async function main() {
     }
     const identity = await adminPool(identityDbName);
     try {
+      if (command === 'upgrade-store-failures') {
+        const { recordset } = await identity.query<{ id: number }>(`
+          SELECT s.id FROM dbo.stores s
+          JOIN dbo.hosted_store_ready r ON r.store_id = s.id ORDER BY s.id
+        `);
+        if (!recordset.length) throw new Error('No initialized store databases found');
+        for (const { id } of recordset) {
+          const pool = await adminPool(hostedDbName(id));
+          try {
+            await pool.request().batch(schema('012_hosted_receiving_store_failure.sql'));
+            await grantAccess(pool, hostedStoreLogin(id).user, ['ReceivingStoreFailure']);
+          } finally {
+            await pool.close();
+          }
+        }
+        console.log(`Inventory failure tracking upgraded for ${recordset.length} store database(s)`);
+        return;
+      }
       if (command === 'init') {
         await identityTransaction(identity, async (tx) => {
           await tx.request().batch(identitySchema);

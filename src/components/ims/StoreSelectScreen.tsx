@@ -1,4 +1,6 @@
+import { ReloadButton } from './ReloadButton';
 import React, { useState } from 'react';
+import { ImsApiError } from '../../utils/imsApi';
 import {
   Store,
   ArrowRight,
@@ -42,8 +44,8 @@ export const StoreSelectScreen: React.FC = () => {
         lang === 'zh' ? `已进入门店：${storeName}` : `Aktívna predajňa: ${storeName}`,
         'success'
       );
-    } catch (err: any) {
-      showToast(err?.message || '进入门店失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('storeSelectFailed'), 'error');
     } finally {
       setSelectingId(null);
     }
@@ -73,11 +75,13 @@ export const StoreSelectScreen: React.FC = () => {
             <button
               type="button"
               onClick={toggleLang}
+              aria-label={t('switchLanguage')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
             >
               <Languages className="w-3.5 h-3.5 text-indigo-600" />
               <span>{lang === 'zh' ? '中文' : 'SK'}</span>
             </button>
+            <ReloadButton />
           </div>
         </div>
 

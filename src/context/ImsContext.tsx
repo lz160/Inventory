@@ -1,9 +1,10 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { ImsLang, TRANSLATIONS, TranslationKey } from '../i18n/translations';
 import {
   ImsApiError,
   invalidateImsAuthResponses,
   imsFetch,
+  localizeImsMessage,
   setImsRequestStoreId,
   setReauthRequiredHandler,
   setUnauthorizedHandler,
@@ -196,11 +197,17 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const setLang = useCallback((next: ImsLang) => {
+    document.documentElement.lang = next === 'sk' ? 'sk' : 'zh-CN';
     setLangState(next);
     try {
       localStorage.setItem('ims_lang', next);
     } catch {}
   }, []);
+
+  useLayoutEffect(() => {
+    document.documentElement.lang = lang === 'sk' ? 'sk' : 'zh-CN';
+    document.title = TRANSLATIONS[lang].appTitle;
+  }, [lang]);
 
   const toggleLang = useCallback(() => {
     setLang(lang === 'zh' ? 'sk' : 'zh');
@@ -569,7 +576,7 @@ export const ImsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   : 'bg-white text-slate-800 border-slate-200'
               }`}
             >
-              {toast.message}
+              {toast.type === 'error' ? localizeImsMessage(toast.message) : toast.message}
             </div>
           ))}
         </div>

@@ -10,7 +10,8 @@ import {
 } from 'lucide-react';
 import { useIms } from '../../context/ImsContext';
 import { canViewCostAndMargin } from '../../core/auth/permissions';
-import { downloadImsXlsx, formatEur, formatQty } from '../../utils/imsApi';
+import { downloadImsXlsx, formatEur, formatQty, localizeImsMessage } from '../../utils/imsApi';
+import type { ImsLang } from '../../i18n/translations';
 import type { ParsedWorkbookRow } from '../../modules/inventory/excelTemplate';
 import { importWorkbook } from '../../modules/excel/importWorkbook';
 import {
@@ -24,6 +25,17 @@ interface InventoryImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onImported: () => void;
+}
+
+function formatPreviewError(message: string, lang: ImsLang): string {
+  if (lang === 'zh') return message;
+  if (message === '条码 (Barcode) 不能为空') return 'Chýba čiarový kód.';
+  if (/^条码 .* 超过 13 位上限$/.test(message)) return 'Čiarový kód môže mať najviac 13 znakov.';
+  if (message.endsWith('可售库存 (Surplus) 非有效数字')) return 'Zadajte platné množstvo zásoby.';
+  if (message.endsWith('售价 (Cena) 必须为非负数字')) return 'Predajná cena musí byť nezáporné číslo.';
+  if (message.endsWith('进货价 (Cena2) 必须为非负数字')) return 'Nákupná cena musí byť nezáporné číslo.';
+  if (message.endsWith('换算率非有效数字')) return 'Zadajte platný počet kusov v balení.';
+  return localizeImsMessage(message);
 }
 
 export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
@@ -75,7 +87,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
         'success'
       );
     } catch (err: any) {
-      showToast(err?.message || '模板下载失败', 'error');
+      showToast(err?.message || (lang === 'zh' ? '模板下载失败' : 'Šablónu sa nepodarilo stiahnuť'), 'error');
     }
   };
 
@@ -107,7 +119,9 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
     } catch (err: any) {
       if (request.signal.aborted) return;
       showToast(
-        err?.message || (lang === 'zh' ? '解析 Excel 文件失败' : 'Chyba čítania Excel súboru'),
+        err?.message
+          ? localizeImsMessage(err.message)
+          : lang === 'zh' ? '解析 Excel 文件失败' : 'Súbor Excel sa nepodarilo prečítať',
         'error'
       );
     }
@@ -133,7 +147,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
       );
       onImported();
     } catch (err: any) {
-      showToast(err?.message || '批量导入失败', 'error');
+      showToast(err?.message || (lang === 'zh' ? '批量导入失败' : 'Hromadný import zlyhal'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -164,10 +178,10 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border border-slate-200 bg-slate-50">
             <div>
               <div className="font-semibold text-slate-800">{t('invImportStep1')}</div>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-sm text-slate-500 mt-0.5">
                 {lang === 'zh'
                   ? '导出列表的 .xlsx 文件与本模板字段完全对齐，修改后可直接上传更新；WarningAt 将保留由盘点模块维护。'
-                  : 'Stiahnutý export aj vzorová šablóna používajú rovnaké stĺpce; existujúce WarningAt sa zachováva.'}
+                  : 'Stiahnutý export aj vzorová šablóna používajú rovnaké stĺpce. Existujúci limit zásoby sa zachováva.'}
               </p>
             </div>
             <button
@@ -260,7 +274,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
                 <button
                   type="button"
                   onClick={resetState}
-                  className="text-slate-500 hover:text-slate-800 underline text-[11px]"
+                  className="text-slate-500 hover:text-slate-800 underline text-sm"
                 >
                   {t('reset')}
                 </button>
@@ -289,17 +303,17 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
               </div>
 
               <div className="border border-slate-200 rounded-lg overflow-hidden max-h-60 overflow-y-auto">
-                <table className="w-full text-left border-collapse text-[11px]">
+                <table className="w-full text-left border-collapse text-sm">
                   <thead className="bg-slate-50 border-b border-slate-200 sticky top-0 text-slate-600">
                     <tr>
                       <th className="py-2 px-2.5">#</th>
                       <th className="py-2 px-2.5">{t('invColBarcode')}</th>
                       <th className="py-2 px-2.5">{t('invColName')}</th>
-                      <th className="py-2 px-2.5">Kod / Supplier</th>
+                      <th className="py-2 px-2.5">{lang === 'zh' ? 'Kod / Supplier' : t('invColKodSupplier')}</th>
                       <th className="py-2 px-2.5">{t('invColCategory')}</th>
                       <th className="py-2 px-2.5 text-right">{t('invColSurplus')}</th>
-                      <th className="py-2 px-2.5 text-right">Cena</th>
-                      {canViewCost && <th className="py-2 px-2.5 text-right">Cena2</th>}
+                      <th className="py-2 px-2.5 text-right">{lang === 'zh' ? 'Cena' : 'Predajná cena'}</th>
+                      {canViewCost && <th className="py-2 px-2.5 text-right">{lang === 'zh' ? 'Cena2' : 'Nákupná cena'}</th>}
                       <th className="py-2 px-2.5 whitespace-nowrap">{t('invColStatus')}</th>
                     </tr>
                   </thead>
@@ -339,7 +353,7 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
                           {row.error ? (
                             <span className="inline-flex items-center gap-1 text-rose-700 font-medium whitespace-nowrap">
                               <AlertCircle className="w-3 h-3 shrink-0" />
-                              <span>{row.error}</span>
+                              <span>{formatPreviewError(row.error, lang)}</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-medium whitespace-nowrap">
@@ -377,10 +391,10 @@ export const InventoryImportModal: React.FC<InventoryImportModalProps> = ({
                 </span>
               </div>
               {result.errors.length > 0 && (
-                <ul className="text-[11px] text-rose-700 space-y-1 max-h-28 overflow-y-auto pt-1 border-t border-slate-200">
+                <ul className="text-sm text-rose-700 space-y-1 max-h-28 overflow-y-auto pt-1 border-t border-slate-200">
                   {result.errors.map((err, i) => (
                     <li key={i}>
-                      #{err.rowNumber} ({err.barcode}): {err.message}
+                      #{err.rowNumber} ({err.barcode}): {localizeImsMessage(err.message)}
                     </li>
                   ))}
                 </ul>

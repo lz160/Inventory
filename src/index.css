@@ -2,13 +2,89 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: var(--font-sans);
+  --text-xs: 0.875rem;
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.4;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.4;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.25;
+  --text-xl: 1.125rem;
+  --text-xl--line-height: 1.25;
+  --text-2xl: 1.125rem;
+  --text-2xl--line-height: 1.25;
+}
+
 @layer base {
   body {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
   }
-  
+
   .font-mono-numbers {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Keep navigation labels and nested button text on the body type scale. */
+button,
+button *,
+[role="button"],
+[role="button"] *,
+[role="tab"],
+[role="tab"] *,
+[role="menuitem"],
+[role="menuitem"] *,
+input[type="button"],
+input[type="submit"],
+input[type="reset"],
+.app-nav-label {
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+.app-nav-label,
+.app-section-tab {
+  font-weight: 600;
+  letter-spacing: normal;
+}
+
+.app-viewport {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.app-header-actions button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+
+:where(button, a[href], input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid #4338ca;
+  outline-offset: 2px;
+}
+
+@supports not selector(:focus-visible) {
+  :where(button, a[href], input, select, textarea, summary, [tabindex]):focus {
+    outline: 2px solid #4338ca;
+    outline-offset: 2px;
+  }
+}
+
+@media (forced-colors: active) {
+  :where(button, a[href], input, select, textarea, summary, [tabindex]):focus-visible {
+    outline-color: Highlight;
   }
 }

@@ -359,6 +359,65 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
     assert.equal(orphanLines, 0);
   });
 
+  it('persists failed stocktake rows, retries safely, and refuses premature submission', async () => {
+    const barcode = '1000000000002';
+    const original = sandbox.db.prepare('SELECT Surplus FROM g1 WHERE Barcode=?').get(barcode)!;
+    const created = await reqJson('/api/stocktakes', { method: 'POST', body: JSON.stringify({name:'Stocktake recovery fixture'}) });
+    const path = `/api/stocktakes/${created.body.data.Id}`;
+    const old = Number(original.Surplus);
+    const counted = old + 4;
+    try {
+      sandbox.db.exec(`CREATE TRIGGER stocktake_test_failure BEFORE UPDATE OF Surplus ON g1
+        WHEN OLD.Barcode = '1000000000002' BEGIN SELECT RAISE(ABORT,'inventory update rejected'); END;`);
+      const saved = await reqJson(path + '/lines', { method:'POST', body:JSON.stringify({barcode,countedQty:counted}) });
+      assert.equal(saved.status,200);
+      assert.equal(saved.body.data.SyncStatus,'failed');
+      const lineId = saved.body.data.Id;
+      assert.equal((await reqJson(path)).body.data.lines[0].SyncStatus,'failed');
+      assert.equal((await reqJson(path+'/submit',{method:'POST'})).status,409);
+      assert.equal((await reqJson(path)).body.data.stocktake.SyncedToG1,null);
+      assert.equal((await reqJson(path+'/lines/2147483647/retry',{method:'POST'})).status,404);
+      assert.equal(sandbox.db.prepare('SELECT Surplus FROM g1 WHERE Barcode=?').get(barcode)?.Surplus,old);
+      sandbox.db.exec('DROP TRIGGER stocktake_test_failure');
+      const recovered = await reqJson(path+`/lines/${lineId}/retry`,{method:'POST'});
+      assert.equal(recovered.body.data.SyncStatus,'synced');
+      assert.equal(sandbox.db.prepare('SELECT Surplus FROM g1 WHERE Barcode=?').get(barcode)?.Surplus,counted);
+      assert.equal((await reqJson(path+'/submit',{method:'POST'})).status,200);
+      assert.equal((await reqJson(path+`/lines/${lineId}/retry`,{method:'POST'})).status,422);
+    } finally {
+      sandbox.db.exec('DROP TRIGGER IF EXISTS stocktake_test_failure');
+      sandbox.db.prepare('UPDATE g1 SET Surplus=? WHERE Barcode=?').run(old,barcode);
+      await reqJson(path,{method:'DELETE'});
+    }
+  });
+
+  it('verifies historical stocktake rows without replacing stock changed after the count', async () => {
+    const barcode = '1000000000002';
+    const current = Number(sandbox.db.prepare('SELECT Surplus FROM g1 WHERE Barcode=?').get(barcode)?.Surplus);
+    const created = await reqJson('/api/stocktakes',{method:'POST',body:'{}'});
+    const stocktakeId = created.body.data.Id;
+    const path = `/api/stocktakes/${stocktakeId}`;
+    const lineId = sandbox.db.prepare('INSERT INTO StocktakeLine (StocktakeId,Barcode,CountedQty) VALUES (?,?,?)')
+      .run(stocktakeId,barcode,current+2).lastInsertRowid;
+    try {
+      sandbox.db.prepare('INSERT INTO StocktakeLine (StocktakeId,Barcode,CountedQty) VALUES (?,?,?)')
+        .run(stocktakeId,barcode,current+3);
+      assert.equal((await reqJson(path)).body.data.lines[0].SyncStatus,'unverified');
+      assert.equal((await reqJson(path+'/submit',{method:'POST'})).status,409);
+      const verified = await reqJson(path+`/lines/${lineId}/retry`,{method:'POST'});
+      assert.equal(verified.body.data.SyncError,'recount_required');
+      assert.equal(sandbox.db.prepare('SELECT Surplus FROM g1 WHERE Barcode=?').get(barcode)?.Surplus,current);
+      assert.equal((await reqJson(path+'/submit',{method:'POST'})).status,409);
+      const recounted = await reqJson(path+'/lines',{method:'POST',body:JSON.stringify({barcode,countedQty:current})});
+      assert.equal(recounted.body.data.SyncStatus,'synced');
+      const recountedRows = (await reqJson(path)).body.data.lines;
+      assert.deepEqual(recountedRows.map((row: any) => [row.CountedQty, row.SyncStatus]), [[current,'synced'],[current,'synced']]);
+      assert.equal((await reqJson(path+'/submit',{method:'POST'})).status,200);
+    } finally {
+      await reqJson(path,{method:'DELETE'});
+    }
+  });
+
   it('AC-SAL-01..14: M2 Sales Analytics Delta/AppName filtering, Top/Slow/Restock, Auto-Categorize, Boundary checks', async () => {
     // Default 30-day summary from §10.1 seed data: 2 + 10 + 3 = 15 qty, 24.60 + 0 + 36.90 = 61.50 revenue
     const sum = await reqJson('/api/sales/summary');
@@ -990,21 +1049,21 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
     );
     assert.equal(wrongCurPw.status, 422);
 
-    const shortNewPw = await reqJson(
+    const emptyNewPw = await reqJson(
       '/api/auth/change-password',
       {
         method: 'POST',
-        body: JSON.stringify({ currentPassword: 'ClerkPass123!', newPassword: '123' }),
+        body: JSON.stringify({ currentPassword: 'ClerkPass123!', newPassword: '' }),
       },
       clerkToken
     );
-    assert.equal(shortNewPw.status, 422);
+    assert.equal(emptyNewPw.status, 422);
 
     const okChangePw = await reqJson(
       '/api/auth/change-password',
       {
         method: 'POST',
-        body: JSON.stringify({ currentPassword: 'ClerkPass123!', newPassword: 'ClerkNewPass456!' }),
+        body: JSON.stringify({ currentPassword: 'ClerkPass123!', newPassword: '123' }),
       },
       clerkToken
     );
@@ -1028,7 +1087,7 @@ describe('IMS M1 / M3 / M2 & Multi-Store Full E2E Integration Acceptance Tests',
 
     const newPwLogin = await reqJson(
       '/api/auth/login',
-      { method: 'POST', body: JSON.stringify({ username: 'clerk01', password: 'ClerkNewPass456!' }) },
+      { method: 'POST', body: JSON.stringify({ username: 'clerk01', password: '123' }) },
       null
     );
     assert.equal(newPwLogin.status, 200);

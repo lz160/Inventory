@@ -17,17 +17,19 @@ import {
   ArrowUpCircle,
   PieChart,
   LayoutGrid,
+  Download,
 } from 'lucide-react';
 import { useIms } from '../context/ImsContext';
 import type { ManagerModuleDomain } from './ims/ModuleSelectScreen';
 
 export type AppActiveView = 'orders' | 'items' | 'scan' | 'report';
-export type AppWorkspaceTab = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'finance' | 'settings';
+export type AppWorkspaceTab = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'finance' | 'leave' | 'settings';
 export type AppFinanceTab = 'income' | 'expense' | 'summary';
 
-type NavGroupKey = 'receiving' | 'finance' | 'settings' | null;
+type NavGroupKey = 'receiving' | 'finance' | 'leave' | 'settings' | null;
 
 interface BottomNavProps {
+  inFlow?: boolean;
   currentBatchTitle?: string;
   activeOrdersCount: number;
   totalOrdersCount?: number;
@@ -45,6 +47,7 @@ interface BottomNavProps {
 }
 
 export const BottomNav: React.FC<BottomNavProps> = ({
+  inFlow = false,
   activeOrdersCount,
   workspace,
   setWorkspace,
@@ -63,11 +66,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   const isFinanceDomain = moduleDomain === 'finance';
   const isWarehouseDomain = moduleDomain === 'warehouse';
 
-  const canReceiving = !isFinanceDomain && hasPerm('receiving');
-  const canInventory = !isFinanceDomain && hasPerm('inventory');
-  const canStocktake = !isFinanceDomain && hasPerm('stocktake');
-  const canSales = !isWarehouseDomain && hasPerm('sales');
-  const canFinance = !isWarehouseDomain && hasPerm('finance');
+  const isLeaveDomain = moduleDomain === 'leave';
+
+  const canReceiving = !isLeaveDomain && !isFinanceDomain && hasPerm('receiving');
+  const canInventory = !isLeaveDomain && !isFinanceDomain && hasPerm('inventory');
+  const canStocktake = !isLeaveDomain && !isFinanceDomain && hasPerm('stocktake');
+  const canSales = !isLeaveDomain && !isWarehouseDomain && hasPerm('sales');
+  const canFinance = !isLeaveDomain && !isWarehouseDomain && hasPerm('finance');
   const canSettings = Boolean(user);
 
   const isReceivingGroupActive =
@@ -140,17 +145,18 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   return (
     <nav
       ref={navRef}
-      className="fixed bottom-0 left-0 right-0 z-50 transform-gpu bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-lg px-1 sm:px-4 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] select-none"
-      aria-label="底部导航与进销存菜单"
+      className={`${inFlow ? 'relative shrink-0' : 'fixed bottom-0 left-0 right-0'} z-50 transform-gpu bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-lg px-1 sm:px-4 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] select-none`}
+      aria-label={t('bottomNavigation')}
     >
       {/* Upward Drawer for Combined Groups — single-column stacked layout */}
       <div
         id="bottom-nav-group-drawer"
         aria-hidden={!openGroup}
-        className={`max-w-md sm:max-w-lg lg:max-w-xl mx-auto overflow-hidden transition-all duration-200 ease-out ${
+        inert={!openGroup}
+        className={`max-w-md sm:max-w-lg lg:max-w-xl mx-auto transition-all motion-reduce:transition-none duration-200 ease-out ${
           openGroup
-            ? 'max-h-60 opacity-100 pb-2 mb-1.5 border-b border-slate-100'
-            : 'max-h-0 opacity-0 pointer-events-none'
+            ? `${(openGroup === 'settings' || openGroup === 'finance') ? 'max-h-[min(18rem,65vh)] overflow-y-auto' : 'max-h-60 overflow-hidden'} opacity-100 pb-2 mb-1.5 border-b border-slate-100`
+            : 'max-h-0 overflow-hidden opacity-0 pointer-events-none'
         }`}
       >
         {openGroup === 'receiving' && canReceiving && (
@@ -168,7 +174,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               <Boxes className="w-4 h-4 shrink-0" />
               <span className="truncate">{t('navOrders')}</span>
               {activeOrdersCount > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.2 bg-rose-500 text-white text-[10px] font-bold rounded-full leading-tight">
+                <span className="ml-0.5 px-1.5 py-0.2 bg-rose-500 text-white text-sm font-bold rounded-full leading-tight">
                   {activeOrdersCount}
                 </span>
               )}
@@ -262,6 +268,17 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               <KeyRound className="w-4 h-4 shrink-0" />
               <span className="truncate">{t('workspaceSettings')}</span>
             </button>
+            <a
+              href="/downloads/op-inventory.apk"
+              download="op-inventory.apk"
+              data-testid="nav-sub-android-download"
+              onClick={() => setOpenGroup(null)}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 text-xs font-semibold text-slate-700 transition-all active:scale-95"
+            >
+              <Download className="w-4 h-4 shrink-0 text-indigo-600" aria-hidden="true" />
+              <span>{t('navAndroidDownload')}</span>
+              <span className="text-sm font-medium text-slate-500">{t('navAndroidVersion')}</span>
+            </a>
             <button
               type="button"
               data-testid="nav-sub-switch-store"
@@ -330,12 +347,12 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 />
               )}
               {activeOrdersCount > 0 && (
-                <span className="absolute -top-1.5 -right-2 px-1.5 py-0.2 bg-rose-500 text-white text-[10px] font-bold rounded-full min-w-[16px] text-center leading-tight shadow-2xs">
+                <span className="absolute -top-1.5 -right-2 px-1.5 py-0.2 bg-rose-500 text-white text-sm font-bold rounded-full min-w-[16px] text-center leading-tight shadow-2xs">
                   {activeOrdersCount}
                 </span>
               )}
             </div>
-            <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+            <span className="app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
               {receivingSubLabel}
             </span>
             {isReceivingGroupActive && (
@@ -364,7 +381,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 }`}
               />
             </div>
-            <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+            <span className="app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
               {t('navStocktake')}
             </span>
             {isStocktakeActive && (
@@ -392,7 +409,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               <Scan className="w-5 h-5" />
             </div>
             <span
-              className={`text-[11px] mt-0.5 font-semibold tracking-tight truncate max-w-full whitespace-nowrap ${
+              className={`text-sm mt-0.5 font-semibold tracking-tight truncate max-w-full whitespace-nowrap ${
                 isScanActive ? 'text-indigo-600 font-bold' : 'text-slate-600'
               }`}
             >
@@ -421,7 +438,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 }`}
               />
             </div>
-            <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+            <span className="app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
               {t('navInventory')}
             </span>
             {isInventoryActive && (
@@ -450,7 +467,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                     : 'text-slate-400'
                 }`}
               />
-              <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+              <span className="app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
                 {lang === 'zh' ? '收支总览' : t('navFinanceSummary')}
               </span>
               {workspace === 'finance' && financeView === 'summary' && (
@@ -475,7 +492,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                     : 'text-slate-400'
                 }`}
               />
-              <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+              <span className="app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
                 {lang === 'zh' ? '收入' : t('navFinanceIncome')}
               </span>
               {workspace === 'finance' && financeView === 'income' && (
@@ -500,7 +517,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                     : 'text-slate-400'
                 }`}
               />
-              <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+              <span className="app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
                 {lang === 'zh' ? '支出' : t('navFinanceExpense')}
               </span>
               {workspace === 'finance' && financeView === 'expense' && (
@@ -528,7 +545,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 className={`w-5 h-5 ${isSalesActive ? 'text-indigo-600 stroke-[2.3]' : 'text-slate-400'}`}
               />
             </div>
-            <span className="text-[10.5px] sm:text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+            <span className="text-sm sm:app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
               {t('workspaceSales')}
             </span>
             {isSalesActive && (
@@ -568,7 +585,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 />
               )}
             </div>
-            <span className="text-[10.5px] sm:text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+            <span className="text-sm sm:app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
               {t('navFinanceGroup')}
             </span>
             {isFinanceActive && (
@@ -608,7 +625,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 />
               )}
             </div>
-            <span className="text-[11px] mt-1 tracking-tight truncate max-w-full whitespace-nowrap">
+            <span className="app-nav-label mt-1 truncate max-w-full whitespace-nowrap">
               {t('navSettings')}
             </span>
             {isSettingsActive && (

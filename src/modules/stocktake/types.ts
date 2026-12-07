@@ -1,4 +1,8 @@
 export type StocktakeStatus = 'open' | 'submitted';
+export type StocktakeSyncStatus = 'unverified' | 'pending' | 'failed' | 'synced';
+export type StocktakeSyncError =
+  | 'inventory_unavailable' | 'inventory_write' | 'product_missing' | 'duplicate_barcode'
+  | 'verification_required' | 'recount_required' | 'target_changed';
 
 export interface StocktakeHead {
   Id: number;
@@ -15,8 +19,8 @@ export interface StocktakeListRow extends StocktakeHead {
 }
 
 export interface StocktakeLine {
-  Id?: number;
-  StocktakeId?: number;
+  Id: number;
+  StocktakeId: number;
   Barcode: string;
   Nazov: string | null;
   SystemQty: number;
@@ -24,6 +28,9 @@ export interface StocktakeLine {
   Variance: number;
   WarningAt: number | null;
   Notes?: string | null;
+  SyncStatus: StocktakeSyncStatus;
+  SyncError: StocktakeSyncError | null;
+  SyncUpdatedAt: string | null;
 }
 
 export interface UpsertStocktakeLineInput {

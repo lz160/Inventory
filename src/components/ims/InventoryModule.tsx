@@ -28,8 +28,10 @@ import {
 } from '../../modules/inventory/viewHelpers';
 import type { CategoryDef } from '../../modules/sales/category-rules';
 import { InventoryImportModal } from './InventoryImportModal';
-import { InventoryDetailDrawer } from './InventoryDetailDrawer';
+import { InventoryDetailModal } from './InventoryDetailModal';
 import { InventoryCreateModal } from './InventoryCreateModal';
+import { formatDisplayPercent } from './formatDisplay';
+import { StoreReadStatus } from './StoreReadStatus';
 import { DbConnectionNotice } from './DbConnectionNotice';
 
 type SubTab = 'all' | 'low-stock';
@@ -112,6 +114,10 @@ export const InventoryModule: React.FC = () => {
     };
   }, [apiCall, currentStore?.id, showToast]);
 
+  const [inventoryRead, setInventoryRead] = useState<number>();
+  const [lowStockRead, setLowStockRead] = useState<number>();
+  const inventoryRequest = useRef(0);
+
   const loadLowStock = useCallback(
     async (silent = false) => {
       if (!silent) {
@@ -120,11 +126,12 @@ export const InventoryModule: React.FC = () => {
       }
       try {
         const data = await apiCall<{ rows: LowStockRow[]; total: number }>('/api/g1/low-stock');
+        setLowStockRead(Date.now());
         setLowStockRows(data.rows);
         setLowStockTotal(data.total);
       } catch (err: any) {
         if (!silent) {
-          const msg = err?.message || '加载低库存告警失败';
+          const msg = err?.message || (lang === 'zh' ? '低库存数据读取失败' : 'Upozornenia na nízke zásoby sa nepodarilo načítať');
           setErrorMsg(msg);
           showToast(msg, 'error');
         }
@@ -132,10 +139,11 @@ export const InventoryModule: React.FC = () => {
         if (!silent) setLoading(false);
       }
     },
-    [apiCall, showToast]
+    [apiCall, lang, showToast]
   );
 
   const loadProducts = useCallback(async () => {
+    const request = ++inventoryRequest.current;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -151,19 +159,22 @@ export const InventoryModule: React.FC = () => {
       const data = await apiCall<{ rows: G1Product[]; total: number }>(
         `/api/g1/products?${params.toString()}`
       );
+      if (request !== inventoryRequest.current) return;
+      setInventoryRead(Date.now());
       setRows(data.rows);
       setTotal(data.total);
       if (!suppliersLoadedRef.current) {
         void loadSuppliers();
       }
     } catch (err: any) {
-      const msg = err?.message || '加载库存列表失败';
+      if (request !== inventoryRequest.current) return;
+      const msg = err?.message || (lang === 'zh' ? '加载库存列表失败' : 'Zoznam zásob sa nepodarilo načítať');
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {
-      setLoading(false);
+      if (request === inventoryRequest.current) setLoading(false);
     }
-  }, [appliedQ, supplier, stockFilter, page, pageSize, sortBy, sortDir, apiCall, showToast, loadSuppliers]);
+  }, [appliedQ, supplier, stockFilter, page, pageSize, sortBy, sortDir, apiCall, lang, showToast, loadSuppliers]);
 
   useEffect(() => {
     if (!dbContextReady || skladBlocked) return;
@@ -238,7 +249,7 @@ export const InventoryModule: React.FC = () => {
       );
       showToast(lang === 'zh' ? '库存 XLSX 导出成功' : 'Export XLSX hotový', 'success');
     } catch (err: any) {
-      showToast(err?.message || '导出失败', 'error');
+      showToast(err?.message || (lang === 'zh' ? '导出失败' : 'Export zlyhal'), 'error');
     }
   };
 
@@ -254,7 +265,7 @@ export const InventoryModule: React.FC = () => {
         'success'
       );
     } catch (err: any) {
-      showToast(err?.message || '模板下载失败', 'error');
+      showToast(err?.message || (lang === 'zh' ? '模板下载失败' : 'Šablónu sa nepodarilo stiahnuť'), 'error');
     }
   };
 
@@ -262,7 +273,7 @@ export const InventoryModule: React.FC = () => {
     const status = getStockStatus(surplus, warningAt);
     if (status === 'out') {
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 text-sm font-semibold text-rose-700 whitespace-nowrap">
           <XCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
           <span>{t('invStockOut')}</span>
         </span>
@@ -270,14 +281,14 @@ export const InventoryModule: React.FC = () => {
     }
     if (status === 'low') {
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 text-sm font-semibold text-amber-800 whitespace-nowrap">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
           <span>{t('invStockLow')}</span>
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
+      <span className="inline-flex items-center gap-1 text-sm font-semibold text-emerald-700 whitespace-nowrap">
         <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
         <span>{t('invStockIn')}</span>
       </span>
@@ -288,24 +299,24 @@ export const InventoryModule: React.FC = () => {
     const status = getStockStatus(surplus, warningAt);
     if (status === 'out') {
       return (
-        <span className="inline-flex flex-col items-center justify-center gap-0.5 leading-none text-rose-700">
+        <span className="inline-flex items-center gap-1 leading-none text-rose-700">
           <XCircle className="w-4 h-4 shrink-0 text-rose-600" />
-          <span className="text-[10px] font-semibold whitespace-nowrap">{t('invStockOut')}</span>
+          <span className="text-sm font-semibold whitespace-nowrap">{t('invStockOut')}</span>
         </span>
       );
     }
     if (status === 'low') {
       return (
-        <span className="inline-flex flex-col items-center justify-center gap-0.5 leading-none text-amber-800">
+        <span className="inline-flex items-center gap-1 leading-none text-amber-800">
           <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
-          <span className="text-[10px] font-semibold whitespace-nowrap">{t('invStockLow')}</span>
+          <span className="text-sm font-semibold whitespace-nowrap">{t('invStockLow')}</span>
         </span>
       );
     }
     return (
-      <span className="inline-flex flex-col items-center justify-center gap-0.5 leading-none text-emerald-700">
+      <span className="inline-flex items-center gap-1 leading-none text-emerald-700">
         <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-        <span className="text-[10px] font-semibold whitespace-nowrap">{t('invStockIn')}</span>
+        <span className="text-sm font-semibold whitespace-nowrap">{t('invStockIn')}</span>
       </span>
     );
   };
@@ -320,7 +331,7 @@ export const InventoryModule: React.FC = () => {
     if (!hasCostData(cena2)) {
       return (
         <div className="text-right font-mono-numbers">
-          <span className="font-semibold text-rose-600">error</span>
+          <span className="font-semibold text-rose-600">{lang === 'zh' ? 'error' : 'Chýba nákupná cena'}</span>
         </div>
       );
     }
@@ -339,9 +350,9 @@ export const InventoryModule: React.FC = () => {
     return (
       <div className="text-right font-mono-numbers">
         <div className={`font-semibold ${rateTone}`}>
-          {ratePct === null ? '—' : `${ratePct.toFixed(1)}%`}
+          {ratePct === null ? '—' : formatDisplayPercent(ratePct / 100, 1, lang)}
         </div>
-        <div className="text-[11px] text-slate-400">{formatEur(vat.netMargin)}</div>
+        <div className="text-sm text-slate-400">{formatEur(vat.netMargin)}</div>
       </div>
     );
   };
@@ -360,11 +371,15 @@ export const InventoryModule: React.FC = () => {
   }
 
   if (skladBlocked) {
-    return <DbConnectionNotice targets={[{ name: 'SKLAD', status: dbStatus.sklad }]} />;
+    return <div className="space-y-2"><StoreReadStatus source="inventory" timestamp={inventoryRead} failed />
+      <DbConnectionNotice targets={[{ name: 'SKLAD', status: dbStatus.sklad }]} /></div>;
   }
 
   return (
     <div className="space-y-4">
+      <StoreReadStatus source={subTab === 'all' ? 'inventory' : 'low-stock'} timestamp={subTab === 'all' ? inventoryRead : lowStockRead} loading={loading}
+        failed={Boolean(errorMsg)} empty={Boolean(subTab === 'all' ? inventoryRead && !total : lowStockRead && !lowStockTotal)}
+        retry={() => { if (subTab === 'all') void loadProducts(); else void loadLowStock(); }} />
       {/* Main Unified Inventory Workspace */}
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         {/* 1. Top Control Strip */}
@@ -383,7 +398,7 @@ export const InventoryModule: React.FC = () => {
                 }`}
               >
                 <span>{t('invAllListTab')}</span>
-                <span className="font-mono-numbers text-[11px] text-slate-500">({total})</span>
+                <span className="font-mono-numbers text-sm text-slate-500">({total})</span>
               </button>
               <button
                 type="button"
@@ -399,7 +414,7 @@ export const InventoryModule: React.FC = () => {
                 <span>{t('invLowStockTab')}</span>
                 {lowStockTotal > 0 && (
                   <span
-                    className={`font-mono-numbers text-[11px] ${
+                    className={`font-mono-numbers text-sm ${
                       subTab === 'low-stock' ? 'text-amber-100' : 'text-amber-700'
                     }`}
                   >
@@ -478,19 +493,19 @@ export const InventoryModule: React.FC = () => {
             } border-b border-slate-200 bg-slate-50/40 [&>*:nth-child(odd)]:border-r [&>*:nth-child(odd)]:border-slate-200 lg:[&>*]:border-r lg:[&>*:last-child]:border-r-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(-n+2)]:border-slate-200 lg:[&>*:nth-child(-n+2)]:border-b-0`}
           >
             <div className="px-3.5 sm:px-4 py-3 min-w-0">
-              <div className="text-[11px] font-medium text-slate-500 truncate">{t('invSummaryVisible')}</div>
+              <div className="text-sm font-medium text-slate-500 truncate">{t('invSummaryVisible')}</div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span className="text-base sm:text-lg font-bold font-mono-numbers text-slate-900">
                   {formatQty(pageSummary.totalMatching)}
                 </span>
-                <span className="text-[11px] text-slate-500 font-mono-numbers whitespace-nowrap">
+                <span className="text-sm text-slate-500 font-mono-numbers whitespace-nowrap">
                   {t('invStockIn')} {pageSummary.pageInCount} · {t('invStockOut')} {pageSummary.pageOutCount}
                 </span>
               </div>
             </div>
 
             <div className="px-3.5 sm:px-4 py-3 min-w-0">
-              <div className="text-[11px] font-medium text-slate-500 truncate">{t('invLowStockTab')}</div>
+              <div className="text-sm font-medium text-slate-500 truncate">{t('invLowStockTab')}</div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span
                   className={`text-base sm:text-lg font-bold font-mono-numbers ${
@@ -499,14 +514,14 @@ export const InventoryModule: React.FC = () => {
                 >
                   {formatQty(pageSummary.lowStockTotal)}
                 </span>
-                <span className="text-[11px] text-slate-500 font-mono-numbers whitespace-nowrap">
+                <span className="text-sm text-slate-500 font-mono-numbers whitespace-nowrap">
                   {t('invSummaryLowPage')}: {pageSummary.pageLowCount}
                 </span>
               </div>
             </div>
 
             <div className={`px-3.5 sm:px-4 py-3 min-w-0 ${!canViewCost ? 'col-span-2 lg:col-span-1 !border-r-0' : ''}`}>
-              <div className="text-[11px] font-medium text-slate-500 truncate">
+              <div className="text-sm font-medium text-slate-500 truncate">
                 {canViewCost
                   ? lang === 'zh'
                     ? '本页库存货值 (零售 / 成本)'
@@ -520,7 +535,7 @@ export const InventoryModule: React.FC = () => {
                   {formatEur(pageSummary.pageStockValueRetail)}
                 </span>
                 {canViewCost && (
-                  <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                  <span className="text-sm text-slate-500 whitespace-nowrap">
                     / {formatEur(pageSummary.pageStockValueCost)}
                   </span>
                 )}
@@ -529,7 +544,7 @@ export const InventoryModule: React.FC = () => {
 
             {canViewCost && (
               <div className="px-3.5 sm:px-4 py-3 min-w-0">
-                <div className="text-[11px] font-medium text-slate-500 truncate">{t('invSummaryAvgMargin')}</div>
+                <div className="text-sm font-medium text-slate-500 truncate">{t('invSummaryAvgMargin')}</div>
                 <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span
                     className={`text-base sm:text-lg font-bold font-mono-numbers ${
@@ -542,9 +557,9 @@ export const InventoryModule: React.FC = () => {
                         : 'text-emerald-700'
                     }`}
                   >
-                    {avgMarginPct === null ? '—' : `${avgMarginPct.toFixed(1)}%`}
+                    {avgMarginPct === null ? '—' : formatDisplayPercent(avgMarginPct / 100, 1, lang)}
                   </span>
-                  <span className="text-[11px] text-slate-500 whitespace-nowrap">VAT 23%</span>
+                  <span className="text-sm text-slate-500 whitespace-nowrap">{lang === 'zh' ? 'VAT 23%' : 'DPH 23 %'}</span>
                 </div>
               </div>
             )}
@@ -557,15 +572,15 @@ export const InventoryModule: React.FC = () => {
             } border-b border-slate-200 bg-amber-50/25 [&>*:nth-child(odd)]:border-r [&>*:nth-child(odd)]:border-slate-200 lg:[&>*]:border-r lg:[&>*:last-child]:border-r-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(-n+2)]:border-slate-200 lg:[&>*:nth-child(-n+2)]:border-b-0`}
           >
             <div className="px-3.5 sm:px-4 py-3 min-w-0">
-              <div className="text-[11px] font-medium text-slate-500 truncate">
-                {lang === 'zh' ? '当前告警商品数' : 'Položky v alerte'}
+              <div className="text-sm font-medium text-slate-500 truncate">
+                {lang === 'zh' ? '当前告警商品数' : 'Položky pod limitom'}
               </div>
               <div className="mt-1 text-base sm:text-lg font-bold font-mono-numbers text-amber-700">
                 {formatQty(lowStockSummary.alertCount)}
               </div>
             </div>
             <div className="px-3.5 sm:px-4 py-3 min-w-0">
-              <div className="text-[11px] font-medium text-slate-500 truncate">
+              <div className="text-sm font-medium text-slate-500 truncate">
                 {lang === 'zh' ? '其中已缺货 / 负库存' : 'Vypredané / záporné'}
               </div>
               <div className="mt-1 text-base sm:text-lg font-bold font-mono-numbers text-rose-700">
@@ -573,7 +588,7 @@ export const InventoryModule: React.FC = () => {
               </div>
             </div>
             <div className={`px-3.5 sm:px-4 py-3 min-w-0 ${!canViewCost ? 'col-span-2 lg:col-span-1 !border-r-0' : ''}`}>
-              <div className="text-[11px] font-medium text-slate-500 truncate">
+              <div className="text-sm font-medium text-slate-500 truncate">
                 {lang === 'zh' ? '累计低于警戒缺口' : 'Celkový chýbajúci počet'}
               </div>
               <div className="mt-1 text-base sm:text-lg font-bold font-mono-numbers text-slate-900">
@@ -582,8 +597,8 @@ export const InventoryModule: React.FC = () => {
             </div>
             {canViewCost && (
               <div className="px-3.5 sm:px-4 py-3 min-w-0">
-                <div className="text-[11px] font-medium text-slate-500 truncate">
-                  {lang === 'zh' ? '估算补货成本 (按 Cena2)' : 'Odhad nákladov (Cena2)'}
+                <div className="text-sm font-medium text-slate-500 truncate">
+                  {lang === 'zh' ? '按进货价估算的补货成本' : 'Odhad nákladov (Cena2)'}
                 </div>
                 <div className="mt-1 text-base sm:text-lg font-bold font-mono-numbers text-slate-900">
                   {formatEur(lowStockSummary.estimatedRestockCost)}
@@ -701,12 +716,12 @@ export const InventoryModule: React.FC = () => {
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse" data-testid="inventory-table">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2.5 px-2 text-center w-14 whitespace-nowrap">
+                  <tr className="bg-slate-50 border-b border-slate-200 text-sm font-semibold text-slate-600">
+                    <th className="py-1 px-2 text-center w-14 whitespace-nowrap">
                       {t('invColStatus')}
                     </th>
 
-                    <th className="py-2.5 px-3">
+                    <th className="py-1 px-3">
                       <button
                         type="button"
                         onClick={() => handleSort('Nazov')}
@@ -716,7 +731,7 @@ export const InventoryModule: React.FC = () => {
                         <ArrowUpDown className="w-3 h-3" />
                       </button>
                     </th>
-                    <th className="py-2.5 px-3">
+                    <th className="py-1 px-3">
                       <button
                         type="button"
                         onClick={() => handleSort('Barcode')}
@@ -727,7 +742,7 @@ export const InventoryModule: React.FC = () => {
                       </button>
                     </th>
 
-                    <th className="py-2.5 px-3 text-right">
+                    <th className="py-1 px-3 text-right">
                       <button
                         type="button"
                         onClick={() => handleSort('Surplus')}
@@ -738,7 +753,7 @@ export const InventoryModule: React.FC = () => {
                       </button>
                     </th>
 
-                    <th className="py-2.5 px-3 text-right">
+                    <th className="py-1 px-3 text-right">
                       <button
                         type="button"
                         onClick={() => handleSort('Cena')}
@@ -751,7 +766,7 @@ export const InventoryModule: React.FC = () => {
 
                     {canViewCost && (
                       <>
-                        <th className="py-2.5 px-3 text-right">
+                        <th className="py-1 px-3 text-right">
                           <button
                             type="button"
                             onClick={() => handleSort('Cena2')}
@@ -762,13 +777,13 @@ export const InventoryModule: React.FC = () => {
                           </button>
                         </th>
 
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <th className="py-1 px-3 text-right whitespace-nowrap">
                           {t('invVatNetRate')}
                         </th>
                       </>
                     )}
 
-                    <th className="py-2.5 px-3">
+                    <th className="py-1 px-3">
                       <button
                         type="button"
                         onClick={() => handleSort('Supplier')}
@@ -820,13 +835,13 @@ export const InventoryModule: React.FC = () => {
                               : 'hover:bg-slate-50'
                           }`}
                         >
-                          {/* 1. Compact Stock Status (Icon + Label Below) */}
-                          <td className="py-2 px-2 text-center w-14 whitespace-nowrap">
+                          {/* 1. Compact Stock Status */}
+                          <td className="py-1 px-2 text-center w-14 whitespace-nowrap">
                             {renderCompactStatusTag(p.Surplus, p.WarningAt)}
                           </td>
 
                           {/* 2. Product Identity */}
-                          <td className="py-2.5 px-3 max-w-[260px]">
+                          <td className="py-1 px-3 max-w-[260px]">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -839,33 +854,33 @@ export const InventoryModule: React.FC = () => {
                               {nameLines.line1 || '—'}
                             </button>
                             {nameLines.line2 && (
-                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                              <div className="text-sm text-slate-500 truncate">
                                 {nameLines.line2}
                               </div>
                             )}
                             {nameLines.line3 && (
-                              <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                              <div className="text-sm text-slate-400 truncate">
                                 {nameLines.line3}
                               </div>
                             )}
                           </td>
 
                           {/* 3. Barcode & Kod */}
-                          <td className="py-2.5 px-3 whitespace-nowrap font-mono-numbers">
+                          <td className="py-1 px-3 whitespace-nowrap font-mono-numbers">
                             <div className="font-medium text-slate-800">{p.Barcode}</div>
                             {p.Kod && (
-                              <div className="text-[11px] text-slate-400">{p.Kod}</div>
+                              <div className="text-sm text-slate-400">{p.Kod}</div>
                             )}
                           </td>
 
                           {/* 4. Surplus / WarningAt */}
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <td className="py-1 px-3 text-right whitespace-nowrap">
                             <div className="font-mono-numbers">
                               <span className="font-semibold text-slate-900">
                                 {formatQty(p.Surplus ?? 0)}
                               </span>
                               {(p.WarningAt ?? 0) > 0 && (
-                                <span className="text-[11px] text-slate-400 ml-1">
+                                <span className="text-sm text-slate-400 ml-1">
                                   / {p.WarningAt ?? 0}
                                 </span>
                               )}
@@ -873,7 +888,7 @@ export const InventoryModule: React.FC = () => {
                           </td>
 
                           {/* 5. Cena (incl. 23% VAT) */}
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <td className="py-1 px-3 text-right whitespace-nowrap">
                             <span className="font-mono-numbers font-semibold text-slate-900">
                               {formatEur(p.Cena)}
                             </span>
@@ -882,24 +897,24 @@ export const InventoryModule: React.FC = () => {
                           {canViewCost && (
                             <>
                               {/* 6. Cena2 (excl. VAT cost) */}
-                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <td className="py-1 px-3 text-right whitespace-nowrap">
                                 <span className="font-mono-numbers text-slate-600">
                                   {formatEur(p.Cena2)}
                                 </span>
                               </td>
 
                               {/* 7. Live Net Margin % & EUR */}
-                              <td className="py-2.5 px-3 whitespace-nowrap">
+                              <td className="py-1 px-3 whitespace-nowrap">
                                 {renderMarginDisplay(p.Cena, p.Cena2)}
                               </td>
                             </>
                           )}
 
                           {/* 8. Category & Supplier */}
-                          <td className="py-2.5 px-3 max-w-[190px]">
+                          <td className="py-1 px-3 max-w-[190px]">
                             <div className="min-w-0">
                               <div className="truncate">{renderCategoryCell(p)}</div>
-                              <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                              <div className="text-sm text-slate-400 truncate">
                                 {p.Supplier || '—'}
                               </div>
                             </div>
@@ -950,11 +965,11 @@ export const InventoryModule: React.FC = () => {
                             </div>
                           )}
                           {nameLines.line3 && (
-                            <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                            <div className="text-sm text-slate-400 truncate mt-0.5">
                               {nameLines.line3}
                             </div>
                           )}
-                          <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <div className="text-sm text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
                             <span className="font-mono-numbers text-slate-700">{p.Barcode}</span>
                             {p.Kod && (
                               <>
@@ -982,7 +997,7 @@ export const InventoryModule: React.FC = () => {
                       <div className="flex items-center justify-between gap-2 pt-1 text-xs">
                         <div className={`grid ${canViewCost ? 'grid-cols-3' : 'grid-cols-2'} gap-2.5 font-mono-numbers min-w-0 flex-1`}>
                           <div className="min-w-0">
-                            <div className="text-[10px] text-slate-400 whitespace-nowrap">
+                            <div className="text-sm text-slate-400 whitespace-nowrap">
                               {lang === 'zh' ? '库存 / 警戒' : 'Zásoba'}
                             </div>
                             <div className="font-semibold text-slate-900 whitespace-nowrap">
@@ -991,7 +1006,7 @@ export const InventoryModule: React.FC = () => {
                             </div>
                           </div>
                           <div className="min-w-0">
-                            <div className="text-[10px] text-slate-400 whitespace-nowrap">
+                            <div className="text-sm text-slate-400 whitespace-nowrap">
                               {canViewCost
                                 ? lang === 'zh'
                                   ? '售价 / 成本'
@@ -1003,7 +1018,7 @@ export const InventoryModule: React.FC = () => {
                             <div className="font-semibold text-slate-900 leading-tight">
                               <div>{formatEur(p.Cena)}</div>
                               {canViewCost && (
-                                <div className="text-slate-400 text-[10px] font-normal">
+                                <div className="text-slate-400 text-sm font-normal">
                                   {formatEur(p.Cena2)}
                                 </div>
                               )}
@@ -1011,12 +1026,12 @@ export const InventoryModule: React.FC = () => {
                           </div>
                           {canViewCost && (
                             <div className="min-w-0">
-                              <div className="text-[10px] text-slate-400 whitespace-nowrap">
+                              <div className="text-sm text-slate-400 whitespace-nowrap">
                                 {lang === 'zh' ? '净毛利' : 'Marža'}
                               </div>
                               {!hasCostData(p.Cena2) ? (
                                 <div className="font-semibold text-rose-600 whitespace-nowrap">
-                                  error
+                                  {lang === 'zh' ? 'error' : 'Chýba nákupná cena'}
                                 </div>
                               ) : (
                                 <div
@@ -1032,7 +1047,7 @@ export const InventoryModule: React.FC = () => {
                                 >
                                   {vat.netMarginRate === null
                                     ? '—'
-                                    : `${(vat.netMarginRate * 100).toFixed(1)}%`}
+                                    : formatDisplayPercent(vat.netMarginRate, 1, lang)}
                                 </div>
                               )}
                             </div>
@@ -1042,7 +1057,7 @@ export const InventoryModule: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setDetailProduct(p)}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 font-semibold text-[11px] shrink-0"
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 font-semibold text-sm shrink-0"
                         >
                           {t('invDetailEdit')}
                         </button>
@@ -1083,7 +1098,7 @@ export const InventoryModule: React.FC = () => {
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                   className="p-1.5 rounded border border-slate-300 bg-white disabled:opacity-40 hover:bg-slate-50"
-                  aria-label="Previous page"
+                  aria-label={lang === 'zh' ? '上一页' : 'Predchádzajúca strana'}
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -1095,7 +1110,7 @@ export const InventoryModule: React.FC = () => {
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                   className="p-1.5 rounded border border-slate-300 bg-white disabled:opacity-40 hover:bg-slate-50"
-                  aria-label="Next page"
+                  aria-label={lang === 'zh' ? '下一页' : 'Nasledujúca strana'}
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -1149,15 +1164,15 @@ export const InventoryModule: React.FC = () => {
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-amber-50/70 border-b border-amber-200 text-[11px] font-semibold text-amber-900">
-                    <th className="py-2.5 px-3">{t('invColBarcode')} / {t('invColKod')}</th>
-                    <th className="py-2.5 px-3">{t('invColName')} · {t('invColSupplier')}</th>
-                    <th className="py-2.5 px-3">{t('invColCategory')}</th>
-                    <th className="py-2.5 px-3 text-right">{t('invColSurplus')}</th>
-                    <th className="py-2.5 px-3 text-right">{t('invColThreshold')}</th>
-                    <th className="py-2.5 px-3 text-right">{t('invColGap')}</th>
-                    <th className="py-2.5 px-3">{t('invColStatus')}</th>
-                    <th className="py-2.5 px-3 text-right">{t('invColActions')}</th>
+                  <tr className="bg-amber-50/70 border-b border-amber-200 text-sm font-semibold text-amber-900">
+                    <th className="py-1 px-3">{t('invColBarcode')} / {t('invColKod')}</th>
+                    <th className="py-1 px-3">{t('invColName')} · {t('invColSupplier')}</th>
+                    <th className="py-1 px-3">{t('invColCategory')}</th>
+                    <th className="py-1 px-3 text-right">{t('invColSurplus')}</th>
+                    <th className="py-1 px-3 text-right">{t('invColThreshold')}</th>
+                    <th className="py-1 px-3 text-right">{t('invColGap')}</th>
+                    <th className="py-1 px-3">{t('invColStatus')}</th>
+                    <th className="py-1 px-3 text-right">{t('invColActions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
@@ -1176,11 +1191,11 @@ export const InventoryModule: React.FC = () => {
                       const nameLines = resolveProductDisplayLines(p.Nazov, p.name_zh, lang);
                       return (
                         <tr key={p.Barcode} className="bg-amber-50/35 hover:bg-amber-50">
-                          <td className="py-2.5 px-3 font-mono-numbers">
+                          <td className="py-1 px-3 font-mono-numbers">
                             <div className="font-medium text-slate-700">{p.Barcode}</div>
-                            {p.Kod && <div className="text-[11px] text-slate-400">{p.Kod}</div>}
+                            {p.Kod && <div className="text-sm text-slate-400">{p.Kod}</div>}
                           </td>
-                          <td className="py-2.5 px-3">
+                          <td className="py-1 px-3">
                             <button
                               type="button"
                               onClick={() => setDetailProduct(p)}
@@ -1189,20 +1204,20 @@ export const InventoryModule: React.FC = () => {
                               {nameLines.line1 || '—'}
                             </button>
                             {nameLines.line2 && (
-                              <div className="text-[11px] text-slate-500">{nameLines.line2}</div>
+                              <div className="text-sm text-slate-500">{nameLines.line2}</div>
                             )}
                             {p.Supplier && (
-                              <div className="text-[11px] text-slate-400">{p.Supplier}</div>
+                              <div className="text-sm text-slate-400">{p.Supplier}</div>
                             )}
                           </td>
-                          <td className="py-2.5 px-3">{renderCategoryCell(p)}</td>
-                          <td className="py-2.5 px-3 text-right font-mono-numbers font-semibold">
+                          <td className="py-1 px-3">{renderCategoryCell(p)}</td>
+                          <td className="py-1 px-3 text-right font-mono-numbers font-semibold">
                             {formatQty(p.Surplus)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono-numbers">
+                          <td className="py-1 px-3 text-right font-mono-numbers">
                             {p.WarningAt}
                           </td>
-                          <td className="py-2.5 px-3 text-right">
+                          <td className="py-1 px-3 text-right">
                             <div className="font-mono-numbers font-bold text-rose-700">
                               +{formatQty(p.Gap)}
                             </div>
@@ -1213,12 +1228,12 @@ export const InventoryModule: React.FC = () => {
                               />
                             </div>
                           </td>
-                          <td className="py-2.5 px-3">{renderStatusTag(p.Surplus, p.WarningAt)}</td>
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <td className="py-1 px-3">{renderStatusTag(p.Surplus, p.WarningAt)}</td>
+                          <td className="py-1 px-3 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => setDetailProduct(p)}
-                              className="px-2.5 py-1 rounded-md text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100"
+                              className="px-2.5 py-1 rounded-md text-sm font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100"
                             >
                               {t('invDetailEdit')}
                             </button>
@@ -1248,11 +1263,11 @@ export const InventoryModule: React.FC = () => {
                           {nameLines.line1 || '—'}
                         </div>
                         {nameLines.line2 && (
-                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                          <div className="text-sm text-slate-500 truncate mt-0.5">
                             {nameLines.line2}
                           </div>
                         )}
-                        <div className="text-[11px] text-slate-500 font-mono-numbers mt-0.5">
+                        <div className="text-sm text-slate-500 font-mono-numbers mt-0.5">
                           {p.Barcode}
                           {p.Supplier ? ` · ${p.Supplier}` : ''}
                         </div>
@@ -1272,7 +1287,7 @@ export const InventoryModule: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setDetailProduct(p)}
-                        className="min-h-[36px] px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold text-[11px]"
+                        className="min-h-[36px] px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold text-sm"
                       >
                         {t('invDetailEdit')}
                       </button>
@@ -1293,15 +1308,15 @@ export const InventoryModule: React.FC = () => {
         onImported={refreshAfterMutation}
       />
 
-      {/* Slide-Over Detail & Edit Drawer */}
-      <InventoryDetailDrawer
+      {detailProduct && <InventoryDetailModal
+        key={detailProduct.Barcode}
         product={detailProduct}
         categories={categories}
         suppliers={suppliers}
         onClose={() => setDetailProduct(null)}
         onSaved={refreshAfterMutation}
         onDeleted={refreshAfterMutation}
-      />
+      />}
 
       {/* Create Product Modal */}
       <InventoryCreateModal

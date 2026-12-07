@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ImsApiError, imsFetch } from '../../utils/imsApi';
-import type { PurchaseItem } from '../../utils/reconciliation';
 import { normalizeReceivingLineResult, normalizeReceivingOrder, normalizeReceivingOrders } from './normalize';
-import type { ChangeReceivingLine, ReceivingChanges, ReceivingLineResult, ReceivingMode, ReceivingOrder } from './types';
+import type { ChangeReceivingLine, ConfirmPendingReceivingOrder, PendingImportLine, PendingReceivingOrder, ReceivingArrivalInput, ReceivingChanges, ReceivingLineResult, ReceivingMode, ReceivingOrder } from './types';
 
 function request<T>(storeId: number, path: string, options: RequestInit = {}): Promise<T> {
   return imsFetch<T>(`/api/receiving${path}`, {
@@ -26,6 +25,9 @@ async function write<T>(storeId: number, path: string, method: string, body: unk
 export function useReceivingOrders(storeId: number, visible: boolean) {
   const [orders, setOrders] = useState<ReceivingOrder[]>([]);
   const [loadState, setLoadState] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [pendingOrders, setPendingOrders] = useState<PendingReceivingOrder[]>([]);
+  const [pendingLoadState, setPendingLoadState] = useState<'loading' | 'error' | 'ready'>('loading');
+  const pendingLoaded = useRef(false);
   const active = useRef(false);
   const loaded = useRef(false);
   const read = useRef<AbortController | null>(null);
@@ -38,8 +40,23 @@ export function useReceivingOrders(storeId: number, visible: boolean) {
     const controller = new AbortController();
     read.current = controller;
     if (!loaded.current) setLoadState('loading');
+    if (!pendingLoaded.current) setPendingLoadState('loading');
+    // Retry list reads against the server even when the browser cached an outage response.
+    const readOptions: RequestInit = { cache: 'no-store', signal: controller.signal };
+    const pending = request<PendingReceivingOrder[]>(storeId, '/pending', readOptions)
+      .then((latest) => {
+        if (!Array.isArray(latest)) throw new Error('待比价列表格式无效');
+        if (!controller.signal.aborted) {
+          setPendingOrders(latest);
+          setPendingLoadState('ready');
+          pendingLoaded.current = true;
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && !pendingLoaded.current) setPendingLoadState('error');
+      });
     try {
-      const raw = await request<unknown>(storeId, '/orders', { signal: controller.signal });
+      const raw = await request<unknown>(storeId, '/orders', readOptions);
       const latest = normalizeReceivingOrders(raw);
       if (!controller.signal.aborted) {
         setOrders(latest);
@@ -49,6 +66,7 @@ export function useReceivingOrders(storeId: number, visible: boolean) {
     } catch {
       if (!controller.signal.aborted && !loaded.current) setLoadState('error');
     }
+    await pending;
   }, [storeId]);
 
   useEffect(() => {
@@ -85,26 +103,52 @@ export function useReceivingOrders(storeId: number, visible: boolean) {
       () => { queued.current--; },
       (err) => {
         queued.current--;
-        if (err instanceof ImsApiError && [404, 409].includes(err.httpStatus)) void refresh();
+        if (err instanceof ImsApiError && ([404, 409].includes(err.httpStatus) || err.httpStatus >= 500)) void refresh();
       }
     );
     return result;
   }
 
-  function saveImport(items: PurchaseItem[], title: string, mode: ReceivingMode, order?: ReceivingOrder) {
+  function savePendingImport(items: PendingImportLine[], title: string, mode: ReceivingMode, order?: ReceivingOrder) {
+    return enqueue(async () => {
+      const saved = await write<PendingReceivingOrder>(storeId, '/pending', 'POST', {
+        operationId: crypto.randomUUID(), items, title, mode, orderId: order?.id, version: order?.version,
+      });
+      setPendingOrders((previous) => [saved, ...previous.filter((item) => item.id !== saved.id)]);
+      pendingLoaded.current = true;
+      setPendingLoadState('ready');
+      return saved;
+    });
+  }
+
+  function confirmPendingOrder(orderId: string, prices: Omit<ConfirmPendingReceivingOrder, 'operationId'>) {
     return enqueue(async () => {
       const saved = normalizeReceivingOrder(
-        await write<unknown>(storeId, '/orders/import', 'POST', {
-          operationId: crypto.randomUUID(), items, title, mode, orderId: order?.id, version: order?.version,
+        await write<unknown>(storeId, `/pending/${orderId}/confirm`, 'POST', {
+          operationId: crypto.randomUUID(), ...prices,
         })
       );
-      setOrders((previous) => {
-        const safePrev = Array.isArray(previous) ? previous : [];
-        return safePrev.some((item) => item.id === saved.id)
-          ? safePrev.map((item) => item.id === saved.id ? saved : item)
-          : [...safePrev, saved];
-      });
+      setPendingOrders((previous) => previous.filter((item) => item.id !== orderId));
+      setOrders((previous) => previous.some((item) => item.id === saved.id)
+        ? previous.map((item) => item.id === saved.id ? saved : item)
+        : [...previous, saved]);
       return saved;
+    });
+  }
+
+  function removePendingOrder(orderId: string) {
+    return enqueue(async () => {
+      await write(storeId, `/pending/${orderId}`, 'DELETE', undefined);
+      setPendingOrders((previous) => previous.filter((item) => item.id !== orderId));
+    });
+  }
+
+  function setOrderDirectImport(order: ReceivingOrder, enabled: boolean) {
+    return enqueue(async () => {
+      const updated = normalizeReceivingOrder(await write<unknown>(
+        storeId, `/orders/${order.id}/direct-import`, 'PATCH', { version: order.version, enabled }
+      ));
+      setOrders(previous => previous.map(item => item.id === updated.id ? updated : item));
     });
   }
 
@@ -115,10 +159,10 @@ export function useReceivingOrders(storeId: number, visible: boolean) {
     });
   }
 
-  function saveLine(itemId: string, input: ChangeReceivingLine) {
+  function saveLineResult(path: string, method: 'PATCH' | 'POST', input: unknown) {
     return enqueue(async () => {
       const result: ReceivingLineResult = normalizeReceivingLineResult(
-        await write<unknown>(storeId, `/lines/${itemId}`, 'PATCH', input)
+        await write<unknown>(storeId, path, method, input)
       );
       setOrders((previous) => (Array.isArray(previous) ? previous : []).map((order) => {
         if (order.id !== result.orderId) return order;
@@ -128,21 +172,27 @@ export function useReceivingOrders(storeId: number, visible: boolean) {
           // Keep destructive changes guarded when another device changed other lines.
           version: result.version === order.version + 1 ? result.version : order.version,
           completedAt: result.completedAt,
-          items: safeItems.map((item) => item.id === itemId ? result.item : item),
+          items: safeItems.map((item) => item.id === result.item.id ? result.item : item),
         };
       }));
       return result.item;
     });
   }
 
+  function saveLine(itemId: string, input: ChangeReceivingLine) {
+    return saveLineResult(`/lines/${itemId}`, 'PATCH', input);
+  }
+
   return {
-    orders, loadState, refresh, saveImport, removeOrder,
+    orders, loadState, pendingOrders, pendingLoadState, refresh, savePendingImport, confirmPendingOrder, removePendingOrder, removeOrder, setOrderDirectImport,
     editLine: (itemId: string, changes: ReceivingChanges, version: number) =>
       saveLine(itemId, { changes, version, operationId: crypto.randomUUID() }),
     adjustLine: (itemId: string, delta: number, scan: boolean) =>
       saveLine(itemId, { delta, scan, operationId: crypto.randomUUID() }),
-    receiveExpected: (itemId: string) =>
-      saveLine(itemId, { receiveExpected: true, operationId: crypto.randomUUID() }),
+    saveArrival: (itemId: string, input: ReceivingArrivalInput) =>
+      saveLineResult(`/lines/${itemId}/arrival`, 'POST', input),
+    importLineToStore: (itemId: string, version: number, newPrice: number | null) =>
+      saveLineResult(`/lines/${itemId}/store-import`, 'POST', { version, newPrice }),
     saveShortage: (itemId: string, missingQty: number, version: number) =>
       saveLine(itemId, { missingQty, version, operationId: crypto.randomUUID() }),
   };

@@ -3,10 +3,10 @@ import {
   Download,
   RotateCcw,
   Loader2,
-  AlertTriangle,
-  ArrowUpRight,
-  ArrowDownRight,
 } from 'lucide-react';
+import { FinanceOverviewPanel } from './FinanceOverviewPanel';
+import type { FinanceOverview } from '../../../modules/finance/overview';
+import { formatDisplayDate } from '../formatDisplay';
 import { useIms } from '../../../context/ImsContext';
 import { downloadImsXlsx, formatEur } from '../../../utils/imsApi';
 import { getBratislavaTodayIso, getFinanceDatePresetRange } from '../../../modules/finance/calculations';
@@ -21,18 +21,13 @@ function getTodayIso(): string {
   }).format(new Date());
 }
 
-function getDefaultFromIso(): string {
-  const d = new Date(Date.now() - 29 * 86400_000);
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Europe/Bratislava',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d);
+function getDefaultFromIso() {
+  return getFinanceDatePresetRange('month').from;
 }
 
 interface FinanceSummaryViewProps {
-  onNavigateTab: (tab: 'income' | 'expense' | 'summary') => void;
+  onOpenIncome: (date: string) => void;
+  onOpenClosing: (date: string) => void;
 }
 
 function LegacyTaxPayments() {
@@ -101,9 +96,9 @@ function LegacyTaxPayments() {
                 <tbody className="divide-y divide-slate-100">
                   {rows.map((row) => (
                     <tr key={row.id}>
-                      <td className="whitespace-nowrap p-2">{row.period_month}</td>
+                      <td className="whitespace-nowrap p-2">{formatDisplayDate(row.period_month, lang)}</td>
                       <td className="p-2">{row.tax_type || '—'}</td>
-                      <td className="whitespace-nowrap p-2">{row.payment_date || '—'}</td>
+                      <td className="whitespace-nowrap p-2">{formatDisplayDate(row.payment_date || '—', lang)}</td>
                       <td className="whitespace-nowrap p-2 text-right">{formatEur(row.amount)}</td>
                       <td className="p-2">{row.note || '—'}</td>
                     </tr>
@@ -118,7 +113,7 @@ function LegacyTaxPayments() {
   );
 }
 
-export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNavigateTab }) => {
+export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onOpenIncome, onOpenClosing }) => {
   const { lang, apiCall, showToast, availableStores, currentStore, user } = useIms();
   const zh = lang === 'zh';
 
@@ -131,31 +126,43 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
   const monthRange = getFinanceDatePresetRange('month');
   const yearRange = getFinanceDatePresetRange('year');
   const isThisMonth = from === monthRange.from && to === monthRange.to;
+  const [year, month] = todayIso.split('-').map(Number);
+  const previousMonth = {
+    from: new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 10),
+    to: new Date(Date.UTC(year, month - 1, 0)).toISOString().slice(0, 10),
+  };
+  const isPreviousMonth = from === previousMonth.from && to === previousMonth.to;
   const isThisYear = from === yearRange.from && to === yearRange.to;
 
-  const [summary, setSummary] = useState<FinanceSummaryResponse | null>(null);
+  const [summary, setSummary] = useState<(FinanceSummaryResponse & { overview: FinanceOverview }) | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
 
-  const loadSummary = useCallback(async () => {
+  const loadSummary = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
+    setSummary(null);
+    setLoadError('');
     try {
       const p = new URLSearchParams();
       if (from) p.set('from', from);
       if (to) p.set('to', to);
       p.set('granularity', granularity);
       p.set('storeScope', storeScope);
-      const res = await apiCall<FinanceSummaryResponse>(`/api/finance/summary?${p.toString()}`);
-      setSummary(res);
+      const res = await apiCall<FinanceSummaryResponse & { overview: FinanceOverview }>(`/api/finance/summary?${p.toString()}`, { signal });
+      if (!signal.aborted) setSummary(res);
     } catch (err: any) {
-      showToast(err?.message || (zh ? '加载收支总结失败' : 'Nepodarilo sa načítať súhrn'), 'error');
+      if (!signal.aborted) setLoadError(err?.message || (zh ? '收支总览加载失败' : 'Nepodarilo sa načítať súhrn'));
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [from, to, granularity, storeScope, apiCall, showToast, zh]);
+  }, [from, to, granularity, storeScope, apiCall, zh]);
 
   useEffect(() => {
-    loadSummary();
-  }, [loadSummary]);
+    const request = new AbortController();
+    void loadSummary(request.signal);
+    return () => request.abort();
+  }, [loadSummary, reload]);
 
   const handleExport = async () => {
     try {
@@ -166,7 +173,7 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
       );
       showToast(zh ? '收支报表 XLSX 导出成功' : 'Export XLSX hotový', 'success');
     } catch (err: any) {
-      showToast(err?.message || '导出失败', 'error');
+      showToast(err?.message || (zh ? '导出失败' : 'Export zlyhal'), 'error');
     }
   };
 
@@ -221,6 +228,11 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
             >
               {zh ? '本月' : 'Tento mesiac'}
             </button>
+            <button type="button" aria-pressed={isPreviousMonth}
+              onClick={() => { setFrom(previousMonth.from); setTo(previousMonth.to); }}
+              className="rounded-md px-2.5 py-1 text-xs font-semibold text-slate-600 aria-pressed:bg-white aria-pressed:text-indigo-700">
+              {zh ? '上月' : 'Minulý mesiac'}
+            </button>
             <button
               type="button"
               data-testid="summary-preset-year"
@@ -260,7 +272,7 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
 
           {availableStores.length > 1 && (
             <select
-              aria-label="门店汇总范围"
+              aria-label={zh ? '门店汇总范围' : 'Predajne zahrnuté do súhrnu'}
               value={storeScope}
               onChange={(e) => setStoreScope(e.target.value === 'all' ? 'all' : 'current')}
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-800"
@@ -292,6 +304,7 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
         <button
           type="button"
           onClick={handleExport}
+          disabled={loading || !summary}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
@@ -299,6 +312,11 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
         </button>
       </div>
 
+      {loadError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+        {loadError} <button type="button" className="ml-2 font-semibold underline" onClick={() => setReload(value => value + 1)}>
+          {zh ? '重试' : 'Skúsiť znova'}
+        </button>
+      </p>}
       {loading && !summary ? (
         <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
@@ -306,93 +324,8 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
         </div>
       ) : summary ? (
         <>
-          {/* 4 Executive KPI Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-slate-500">{zh ? '经营总收入' : 'Celkové príjmy'}</span>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('income')}
-                  className="text-[11px] font-semibold text-indigo-600 hover:underline inline-flex items-center gap-0.5"
-                >
-                  <span>{zh ? '明细' : 'Detail'}</span>
-                  <ArrowUpRight className="w-3 h-3" />
-                </button>
-              </div>
-              <div
-                data-testid="summary-kpi-income"
-                className="mt-1 text-lg sm:text-xl font-bold text-emerald-700 font-mono-numbers"
-              >
-                {formatEur(summary.kpis.totalIncome)}
-              </div>
-              <div className="mt-1.5 text-[11px] text-slate-500 font-mono-numbers flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                <span className="whitespace-nowrap">{zh ? '现' : 'H'} {formatEur(summary.kpis.cashIncome)}</span>
-                <span className="text-slate-300">·</span>
-                <span className="whitespace-nowrap">{zh ? '卡' : 'K'} {formatEur(summary.kpis.cardIncome)}</span>
-                <span className="text-slate-300">·</span>
-                <span className="whitespace-nowrap">{zh ? '公' : 'V'} {formatEur(summary.kpis.publicRevenue)}</span>
-              </div>
-            </div>
-
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-slate-500">{zh ? '经营总支出' : 'Celkové výdavky'}</span>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('expense')}
-                  className="text-[11px] font-semibold text-indigo-600 hover:underline inline-flex items-center gap-0.5"
-                >
-                  <span>{zh ? '明细' : 'Detail'}</span>
-                  <ArrowDownRight className="w-3 h-3" />
-                </button>
-              </div>
-              <div
-                data-testid="summary-kpi-expense"
-                className="mt-1 text-lg sm:text-xl font-bold text-rose-700 font-mono-numbers"
-              >
-                {formatEur(summary.kpis.totalExpense)}
-              </div>
-              <div className="mt-1.5 text-[11px] text-slate-500 font-mono-numbers flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                <span className="whitespace-nowrap">{zh ? '未税' : 'Základ'} {formatEur(summary.kpis.expenseNet)}</span>
-                <span className="text-slate-300">·</span>
-                <span className="whitespace-nowrap">{zh ? '待付' : 'Dlžné'} {formatEur(summary.kpis.unpaidExpense)}</span>
-              </div>
-            </div>
-
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="text-xs text-slate-500">{zh ? '净结余 (收入 - 支出)' : 'Čistý zostatok'}</div>
-              <div
-                data-testid="summary-kpi-net"
-                className={`mt-1 text-lg sm:text-xl font-bold font-mono-numbers ${
-                  summary.kpis.netBalance >= 0 ? 'text-slate-900' : 'text-rose-700'
-                }`}
-              >
-                {summary.kpis.netBalance >= 0 ? '+' : ''}
-                {formatEur(summary.kpis.netBalance)}
-              </div>
-              <div className="mt-1.5 text-[11px] text-slate-500">
-                {summary.kpis.netBalance >= 0
-                  ? zh
-                    ? '盈余状态 · 现金流为正'
-                    : 'Prebytok'
-                  : zh
-                  ? '赤字状态 · 支出高于收入'
-                  : 'Schodok'}
-              </div>
-            </div>
-
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="text-xs text-slate-500">{zh ? 'VAT 差额与已缴税费' : 'Bilancia DPH a dane'}</div>
-              <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 font-mono-numbers">
-                {formatEur(summary.kpis.netVatPayable)}
-              </div>
-              <div className="mt-1.5 text-[11px] text-slate-500 font-mono-numbers">
-                {zh ? '销项' : 'Výst.'} {formatEur(summary.kpis.outputVat)} - {zh ? '进项' : 'Vst.'}{' '}
-                {formatEur(summary.kpis.inputVat)}
-              </div>
-            </div>
-          </div>
+          <FinanceOverviewPanel key={`${summary.from}:${summary.to}:${storeScope}`} summary={summary} scope={storeScope}
+            onOpenClosing={onOpenClosing} onOpenIncome={onOpenIncome} />
 
           {/* Income vs Expense SVG Bar Chart */}
           <section className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-3">
@@ -400,7 +333,7 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
               <h3 className="text-sm font-bold text-slate-900">
                 {zh ? '收支对比趋势图' : 'Trend príjmov a výdavkov'}
               </h3>
-              <div className="flex items-center gap-4 text-[11px] text-slate-600">
+              <div className="flex items-center gap-4 text-sm text-slate-600">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" />
                   <span>{zh ? '收入' : 'Príjmy'}</span>
@@ -414,7 +347,7 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
 
             {ts.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500">
-                {zh ? '当前筛选区间暂无收支走势数据' : 'Žiadne údaje pre graf'}
+                {zh ? '所选日期内没有收支记录' : 'Žiadne údaje pre graf'}
               </div>
             ) : (
               <div className="w-full overflow-x-auto">
@@ -422,7 +355,7 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
                   viewBox={`0 0 ${chartW} ${chartH}`}
                   className={`w-full h-48 sm:h-56 ${ts.length > 14 ? 'min-w-[560px]' : ''}`}
                   role="img"
-                  aria-label="收支对比柱状图"
+                  aria-label={zh ? '收支对比柱状图' : 'Stĺpcový graf príjmov a výdavkov'}
                 >
                   {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
                     const y = padT + plotH - ratio * plotH;
@@ -434,9 +367,9 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
                           x={padL - 6}
                           y={y + 3}
                           textAnchor="end"
-                          className="fill-slate-400 text-[10px] font-mono-numbers"
+                          className="fill-slate-400 text-sm font-mono-numbers"
                         >
-                          €{val}
+                          {zh ? `€${val}` : val.toLocaleString('sk-SK', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 })}
                         </text>
                       </g>
                     );
@@ -459,7 +392,7 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
                           rx="2"
                           fill="#059669"
                         >
-                          <title>{`${row.period} 收入: ${formatEur(row.incomeTotal)}`}</title>
+                          <title>{`${formatDisplayDate(row.period, lang)} · ${zh ? '收入' : 'Príjmy'}: ${formatEur(row.incomeTotal)}`}</title>
                         </rect>
                         <rect
                           x={cx + 1.5}
@@ -469,16 +402,16 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
                           rx="2"
                           fill="#f43f5e"
                         >
-                          <title>{`${row.period} 支出: ${formatEur(row.expenseTotal)}`}</title>
+                          <title>{`${formatDisplayDate(row.period, lang)} · ${zh ? '支出' : 'Výdavky'}: ${formatEur(row.expenseTotal)}`}</title>
                         </rect>
                         {(idx % labelStep === 0 || idx === ts.length - 1) && (
                           <text
                             x={cx}
                             y={chartH - 10}
                             textAnchor="middle"
-                            className="fill-slate-500 text-[10px] font-mono-numbers"
+                            className="fill-slate-500 text-sm font-mono-numbers"
                           >
-                            {row.period.length > 7 ? row.period.slice(5) : row.period}
+                            {zh && row.period.length > 7 ? row.period.slice(5) : formatDisplayDate(row.period, lang)}
                           </text>
                         )}
                       </g>
@@ -531,19 +464,19 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
 
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
-                  <div className="text-slate-500">{zh ? '工资发放合计' : 'Mzdy spolu'}</div>
+                  <div className="text-slate-500">{zh ? '工资总额' : 'Mzdy spolu'}</div>
                   <div className="mt-1 text-sm font-bold text-slate-900 font-mono-numbers">
                     {formatEur(summary.kpis.payrollTotal)}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
-                  <div className="text-slate-500">{zh ? '保险缴费合计' : 'Poistenie spolu'}</div>
+                  <div className="text-slate-500">{zh ? '保险缴费总额' : 'Poistenie spolu'}</div>
                   <div className="mt-1 text-sm font-bold text-slate-900 font-mono-numbers">
                     {formatEur(summary.kpis.insuranceTotal)}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
-                  <div className="text-slate-500">{zh ? '税款实缴合计' : 'Zaplatené dane'}</div>
+                  <div className="text-slate-500">{zh ? '实缴税额' : 'Zaplatené dane'}</div>
                   <div className="mt-1 text-sm font-bold text-slate-900 font-mono-numbers">
                     {formatEur(summary.kpis.taxPaymentsTotal)}
                   </div>
@@ -556,48 +489,10 @@ export const FinanceSummaryView: React.FC<FinanceSummaryViewProps> = ({ onNaviga
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                    <span>
-                      {zh ? '待付账款提醒' : 'Neuhradené faktúry'} ({summary.kpis.unpaidCount})
-                    </span>
-                  </span>
-                  <span className="font-mono-numbers font-bold text-amber-700">
-                    {formatEur(summary.kpis.unpaidExpense)}
-                  </span>
-                </div>
-
-                {summary.unpaidExpenses.length === 0 ? (
-                  <p className="text-xs text-slate-500">{zh ? '区间内所有支出单据均已结清' : 'Všetky výdavky sú uhradené'}</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden max-h-48 overflow-y-auto">
-                    {summary.unpaidExpenses.map((u) => (
-                      <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0 truncate">
-                          <span className="font-mono-numbers text-slate-700">{u.due_date || u.invoice_date}</span>
-                          <span className="text-slate-300 mx-1.5">·</span>
-                          <span className="font-semibold text-slate-900">
-                            {u.invoice_company_name || u.expense_type_name || u.invoice_no || `#${u.id}`}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              u.pay_status === 'overdue' ? 'text-rose-600' : 'text-amber-700'
-                            }`}
-                          >
-                            {u.pay_status === 'overdue' ? (zh ? '逾期' : 'Po spl.') : zh ? '待付' : 'Čaká'}
-                          </span>
-                          <span className="font-mono-numbers font-bold text-slate-900">
-                            {formatEur(u.total_amount)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+              <div className="grid gap-2 border-t border-slate-100 pt-2 text-xs sm:grid-cols-3">
+                <p>{zh ? '收入增值税' : 'DPH na výstupe'} · {formatEur(summary.kpis.outputVat)}</p>
+                <p>{zh ? '支出增值税' : 'DPH na vstupe'} · {formatEur(summary.kpis.inputVat)}</p>
+                <p>{zh ? '增值税差额' : 'Rozdiel DPH'} · {formatEur(summary.kpis.netVatPayable)}</p>
               </div>
             </section>
           </div>

@@ -22,7 +22,10 @@ import {
   type ParsedPaymentOrderResult,
   type ParsedPaymentOrderRow,
 } from './paymentOrderParser';
+import { buildFinanceOverview, previousFinancePeriod } from './overview';
 import { FinanceStore } from './store';
+import { financeClosingMonth, initFinanceClosing, saveFinanceClosing } from './closing';
+
 
 const paymentOrderBatchMaxBytes = 7 * 1024 * 1024;
 const paymentOrderBatchMaxFiles = 8;
@@ -71,7 +74,7 @@ function validatePaymentOrderFiles(rawFiles: unknown[]) {
   });
 }
 
-function getTodayBratislava(): string {
+export function getTodayBratislava(): string {
   return new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Europe/Bratislava',
     year: 'numeric',
@@ -90,7 +93,7 @@ function getDefaultFromBratislava(): string {
   }).format(d);
 }
 
-function parsePositiveId(raw: string, label = 'ID'): number {
+export function parsePositiveId(raw: string, label = 'ID'): number {
   const id = Number(raw);
   if (!Number.isInteger(id) || id <= 0) {
     throw validationError(`无效的 ${label}`);
@@ -127,6 +130,19 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
     return { store, userSession };
   };
 
+  initFinanceClosing(financeStore.db);
+  router.get('/closing', asyncHandler(async (req, res) => {
+    const { store } = resolveContext(req);
+    res.set('Cache-Control', 'no-store');
+    sendSuccess(res, financeClosingMonth(financeStore, store.storeId, req.query.month, getTodayBratislava()));
+  }));
+  router.post('/closing/:month', asyncHandler(async (req, res) => {
+    const { store, userSession } = resolveContext(req);
+    res.set('Cache-Control', 'no-store');
+    sendSuccess(res, saveFinanceClosing(financeStore, store.storeId, userSession.user.id,
+      req.params.month, getTodayBratislava(), req.body ?? {}));
+  }));
+
   // ===== Summary & Export =====
 
   router.get(
@@ -135,9 +151,7 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
       const { store, userSession } = resolveContext(req);
       const from = parseDateFilter(req.query.from) || getDefaultFromBratislava();
       const to = parseDateFilter(req.query.to) || getTodayBratislava();
-      if (from > to) {
-        throw validationError('开始日期不能晚于结束日期');
-      }
+      previousFinancePeriod(from, to);
       const granularity = req.query.granularity === 'month' ? 'month' : 'day';
       const scopeAll = req.query.storeScope === 'all';
       const storeIds = scopeAll
@@ -166,13 +180,32 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
         leaves,
       });
 
+      const stores = userSession.availableStores.filter(item => storeIds.includes(item.id));
+      res.set('Cache-Control', 'no-store');
       sendSuccess(res, {
         ...summary,
+        overview: buildFinanceOverview(financeStore, stores, from, to, getTodayBratislava(), incomes, expenses),
         storeScope: scopeAll ? 'all' : 'current',
         storeCount: storeIds.length,
       });
     })
   );
+
+  router.get('/summary/detail', asyncHandler(async (req, res) => {
+    const { store, userSession } = resolveContext(req);
+    const from = String(req.query.from ?? '');
+    const to = String(req.query.to ?? '');
+    previousFinancePeriod(from, to);
+    const storeIds = req.query.storeScope === 'all' ? userSession.availableStores.map(item => item.id) : [store.storeId];
+    res.set('Cache-Control', 'no-store');
+    if (req.query.kind === 'income') {
+      sendSuccess(res, { rows: financeStore.listIncome({ storeIds, from, to }) });
+    } else if (req.query.kind === 'expense') {
+      sendSuccess(res, { rows: financeStore.listExpense({ storeIds, from, to }) });
+    } else {
+      throw validationError('请选择收入或支出明细');
+    }
+  }));
 
   router.get(
     '/export',
@@ -180,6 +213,7 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
       const { store, userSession } = resolveContext(req);
       const from = parseDateFilter(req.query.from) || getDefaultFromBratislava();
       const to = parseDateFilter(req.query.to) || getTodayBratislava();
+      previousFinancePeriod(from, to);
       const scopeAll = req.query.storeScope === 'all';
       const storeIds = scopeAll ? userSession.availableStores.map((s) => s.id) : [store.storeId];
 
@@ -205,20 +239,29 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
         leaves,
       });
 
+      const stores = userSession.availableStores.filter(item => storeIds.includes(item.id));
+      const overview = buildFinanceOverview(financeStore, stores, from, to, getTodayBratislava(), incomes, expenses, true);
+      const storeNames = new Map(stores.map(item => [item.id, item.storeName]));
       const wb = XLSX.utils.book_new();
 
       const summaryRows = [
         { 指标: '统计区间', 数值: `${from} ~ ${to}` },
-        { 指标: '总收入 (EUR)', 数值: summary.kpis.totalIncome },
+        { 指标: '门店范围', 数值: stores.map(item => item.storeName).join('、') },
+        { 指标: '对比期间', 数值: `${overview.comparison.from} ~ ${overview.comparison.to}` },
+        { 指标: '登记收入（现金＋刷卡） (EUR)', 数值: summary.kpis.totalIncome },
+        { 指标: '对比期登记收入 (EUR)', 数值: overview.comparison.hasData ? overview.comparison.income : '' },
+        { 指标: '对比期含税支出 (EUR)', 数值: overview.comparison.hasData ? overview.comparison.expense : '' },
+        { 指标: '对比期收支差额 (EUR)', 数值: overview.comparison.hasData ? overview.comparison.balance : '' },
         { 指标: '现金收入 (EUR)', 数值: summary.kpis.cashIncome },
         { 指标: '刷卡收入 (EUR)', 数值: summary.kpis.cardIncome },
-        { 指标: '对公收入 (EUR)', 数值: summary.kpis.publicRevenue },
+        { 指标: '对公收入（单独统计） (EUR)', 数值: summary.kpis.publicRevenue },
         { 指标: '销项 VAT (EUR)', 数值: summary.kpis.outputVat },
-        { 指标: '总支出 (EUR)', 数值: summary.kpis.totalExpense },
+        { 指标: '含税支出（按单据日期） (EUR)', 数值: summary.kpis.totalExpense },
         { 指标: '未税支出净额 (EUR)', 数值: summary.kpis.expenseNet },
         { 指标: '进项 VAT (EUR)', 数值: summary.kpis.inputVat },
-        { 指标: '净结余 (EUR)', 数值: summary.kpis.netBalance },
-        { 指标: '待付账款 (EUR)', 数值: summary.kpis.unpaidExpense },
+        { 指标: '收支差额 (EUR)', 数值: summary.kpis.netBalance },
+        { 指标: '当前待付款查询日期', 数值: overview.asOf },
+        { 指标: '当前待付款（含以前期间） (EUR)', 数值: overview.payableTotal },
         { 指标: '工资发放合计 (EUR)', 数值: summary.kpis.payrollTotal },
         { 指标: '保险缴费合计 (EUR)', 数值: summary.kpis.insuranceTotal },
         { 指标: '税款缴纳合计 (EUR)', 数值: summary.kpis.taxPaymentsTotal },
@@ -227,7 +270,7 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
 
       const incomeRows = incomes.map((r) => ({
         ID: r.id,
-        门店ID: r.store_id,
+        门店: storeNames.get(r.store_id) ?? r.store_id,
         日期: r.txn_date,
         现金: r.cash_amount,
         刷卡: r.card_amount,
@@ -255,6 +298,23 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
         备注: r.note,
       }));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expenseRows), '支出明细');
+
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(overview.stores.map(row => ({
+        门店: row.storeName, 登记收入: row.income, 对公收入: row.publicIncome, 含税支出: row.expense,
+        收支差额: row.balance, 当前待付款: row.payable, 日结待处理天数: row.openDays,
+      }))), '分店对比');
+      const groups = { overdue: '已逾期', dueSoon: '7 天内到期', later: '稍后到期', noDate: '未填到期日' };
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(overview.awaitingPayment.map(row => ({
+        门店: storeNames.get(row.store_id), 对方: row.invoice_company_name || row.expense_type_name,
+        单据编号: row.invoice_no || row.id, 到期日期: row.due_date, 到期分组: groups[row.group], 待付金额: row.total_amount,
+      }))), '当前待付款');
+      const statuses = { missing: '收入未登记', pending: '日结待确认', changed: '日结待复核', rest: '休息日', confirmed: '已确认' };
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(overview.closingDetails.map(({ storeId, day }) => ({
+        门店: storeNames.get(storeId), 日期: day.date, 状态: statuses[day.status],
+        现金收入: day.cash === null ? '' : day.cash / 100, 刷卡收入: day.card === null ? '' : day.card / 100,
+        对公收入: day.publicIncome === null ? '' : day.publicIncome / 100, 含税支出: day.expense / 100,
+        收银机留存: day.drawer === null ? '' : day.drawer / 100, 取走现金: day.take === null ? '' : day.take / 100,
+      }))), '日结明细');
 
       const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
       res.setHeader(
@@ -515,10 +575,24 @@ export function createFinanceRouter(financeStore: FinanceStore): Router {
   }));
 
   router.delete('/employees/:id', asyncHandler(async (req, res) => {
+    const { store, userSession } = resolveContext(req);
+    if (userSession.user.role !== 'admin') throw forbiddenError('仅系统管理员可永久删除员工档案');
+    const id = parsePositiveId(req.params.id, '员工 ID');
+    if (!financeStore.getEmployeeById(id, store.storeId) || !financeStore.deleteEmployeeById(id)) {
+      throw notFoundError('员工档案不存在或不属于当前门店');
+    }
+    sendSuccess(res, { deleted: true });
+  }));
+
+  router.patch('/employees/:id/status', asyncHandler(async (req, res) => {
     const { store } = resolveContext(req);
     const id = parsePositiveId(req.params.id, '员工 ID');
-    if (!financeStore.deleteEmployee(id, store.storeId)) throw notFoundError('员工档案不存在或不属于当前门店');
-    sendSuccess(res, { deleted: true });
+    const active: unknown = req.body?.active;
+    if (typeof active !== 'boolean') throw validationError('无效的档案状态');
+    if (!financeStore.setEmployeeActive(id, active, store.storeId)) {
+      throw notFoundError('员工档案不存在或不属于当前门店');
+    }
+    sendSuccess(res, { active });
   }));
 
   router.get('/leave', asyncHandler(async (req, res) => {

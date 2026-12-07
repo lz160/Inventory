@@ -1,3 +1,4 @@
+import { useReceivingLocale } from '../i18n/receiving';
 import React from 'react';
 import { PurchaseOrder, isOrderCompleted, sortPurchaseOrders } from '../utils/reconciliation';
 import { ExportDropdown } from './ExportDropdown';
@@ -34,7 +35,19 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
   onDeleteOrder,
   deletingOrderId,
 }) => {
+  const { tr } = useReceivingLocale();
   const sortedOrders = sortPurchaseOrders(orders);
+  const supplierLabels = new Map(orders.map(order => {
+    const suppliers = new Map<string, string>();
+    for (const item of order.items) {
+      const supplier = item.supplier?.trim();
+      if (supplier && !suppliers.has(supplier.toUpperCase())) suppliers.set(supplier.toUpperCase(), supplier);
+    }
+    const label = suppliers.size > 1 ? tr('混合', 'Zmiešaní dodávatelia')
+      : suppliers.values().next().value ?? tr('未填', 'Neuvedené');
+    return [order.id, label] as const;
+  }));
+
   const uncompletedCount = orders.filter((o) => !isOrderCompleted(o)).length;
 
   const [mobileViewMode, setMobileViewMode] = React.useState<'cards' | 'table'>('cards');
@@ -42,7 +55,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
   const renderDeleteButton = (order: PurchaseOrder) => onDeleteOrder && (
     <button
       type="button"
-      aria-label={`删除货单 ${order.title}`}
+      aria-label={`${tr("删除货单", "Odstrániť doklad")} ${order.title}`}
       aria-busy={deletingOrderId === order.id}
       disabled={Boolean(deletingOrderId)}
       onClick={(event) => {
@@ -52,7 +65,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
       className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 sm:py-1.5"
     >
       <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      {deletingOrderId === order.id ? '删除中…' : '删除'}
+      {deletingOrderId === order.id ? tr("删除中…", "Odstraňuje sa…") : tr("删除", "Odstrániť")}
     </button>
   );
 
@@ -62,13 +75,13 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
       <div className="bg-white rounded-xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div className="w-full sm:w-auto">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900">需要核对的进货单列表</h2>
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-              待核对未完成: {uncompletedCount}
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">{tr("需要核对的进货单列表", "Doklady na kontrolu príjmu")}</h2>
+            <span className="px-2 py-0.5 rounded-full text-sm font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+              {tr("待核对未完成", "Na kontrolu")}: {uncompletedCount}
             </span>
           </div>
-          <p className="text-[11px] sm:text-xs text-slate-500 mt-1">
-            排序规则：未完成在上面，已完成在下面（按完成时间早到晚排序）。点击货单直接转跳对应货物信息。
+          <p className="text-sm sm:text-xs text-slate-500 mt-1">
+            {tr("排序规则：未完成在上面，已完成在下面（按完成时间早到晚排序）。点击货单直接转跳对应货物信息。", "Nedokončené doklady sú navrchu. Výberom dokladu otvoríte jeho položky.")}
           </p>
         </div>
 
@@ -84,7 +97,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                   : 'text-slate-600'
               }`}
             >
-              PDA卡片
+              {tr("PDA卡片", "Karty PDA")}
             </button>
             <button
               type="button"
@@ -95,7 +108,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                   : 'text-slate-600'
               }`}
             >
-              横向表格
+              {tr("横向表格", "Tabuľka")}
             </button>
           </div>
 
@@ -105,7 +118,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 active:bg-indigo-800 transition-colors shadow-2xs shrink-0"
           >
             <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            <span>新建/导入新货单</span>
+            <span>{tr("新建/导入新货单", "Nový doklad alebo import")}</span>
           </button>
         </div>
       </div>
@@ -145,21 +158,21 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                         {order.title}
                       </h3>
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
-                      <span className="min-w-0 [overflow-wrap:anywhere]">供方: {order.supplier || '未填'}</span>
+                    <div className="text-sm text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{tr("供应商", "Dodávateľ")}: {supplierLabels.get(order.id)}</span>
                       <span className="text-slate-300">·</span>
-                      <span>建单: {order.createdAt}</span>
+                      <span>{tr("建单", "Vytvorené")}: {order.createdAt}</span>
                     </div>
                   </div>
 
                   <div className="shrink-0">
                     {isDone ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                        已完成齐套
+                      <span className="inline-flex items-center gap-1 text-sm font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                        {tr("足量到货", "Prijaté v plnom množstve")}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
-                        待清点
+                      <span className="inline-flex items-center gap-1 text-sm font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                        {tr("待清点", "Čaká na kontrolu")}
                       </span>
                     )}
                   </div>
@@ -169,13 +182,13 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100 my-2.5 space-y-2">
                   <div className="flex items-center justify-between text-xs font-mono-numbers">
                     <span className="text-slate-600">
-                      进度: <strong className={isDone ? 'text-emerald-700' : 'text-indigo-600'}>{progressPct}%</strong>
-                      <span className="text-slate-400 font-normal ml-1">({matchedItemCount}/{order.items.length}款齐套)</span>
+                      {tr("进度", "Priebeh")}: <strong className={isDone ? 'text-emerald-700' : 'text-indigo-600'}>{progressPct}%</strong>
+                      <span className="text-slate-400 font-normal ml-1">({matchedItemCount}/{order.items.length} {tr("种商品足量到货", "úplne prijatých")})</span>
                     </span>
                     <span className="text-slate-800">
-                      实收 <strong className="font-bold text-slate-900">{totalReceived}</strong> / {totalExpected} 件
+                      {tr("实收", "Prijaté")} <strong className="font-bold text-slate-900">{totalReceived}</strong> / {totalExpected} {tr("件", "ks")}
                       {diffQty !== 0 && (
-                        <span className={`ml-1 text-[11px] font-semibold ${diffQty > 0 ? 'text-purple-600' : 'text-rose-600'}`}>
+                        <span className={`ml-1 text-sm font-semibold ${diffQty > 0 ? 'text-purple-600' : 'text-rose-600'}`}>
                           ({diffQty > 0 ? `+${diffQty}` : diffQty})
                         </span>
                       )}
@@ -192,8 +205,8 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                   </div>
 
                   {order.completedAt && (
-                    <div className="text-[10px] text-slate-400 font-mono-numbers">
-                      完成时间: {order.completedAt}
+                    <div className="text-sm text-slate-400 font-mono-numbers">
+                      {tr("完成时间", "Dokončené")}: {order.completedAt}
                     </div>
                   )}
                 </div>
@@ -208,7 +221,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                     }}
                     className="flex-1 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg flex items-center justify-center gap-1.5 transition-colors"
                   >
-                    <span>点击进入核验货物 ({order.items.length}款)</span>
+                    <span>{tr("打开货单验货", "Otvoriť kontrolu príjmu")} ({order.items.length})</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
 
@@ -234,14 +247,14 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
           <table className="w-full text-left text-xs border-collapse min-w-[560px]">
             <thead>
               <tr className="bg-slate-50/80 text-slate-600 border-b border-slate-200 font-semibold select-none">
-                <th className="py-3 px-3 text-center w-12">状态</th>
-                <th className="py-3 px-3">货单名称 / 批次</th>
-                <th className="py-3 px-3">供应商</th>
-                <th className="py-3 px-3 text-center">品类种类</th>
-                <th className="py-3 px-3 text-right">应收件数</th>
-                <th className="py-3 px-3 text-right">实收件数</th>
-                <th className="py-3 px-3 text-center w-24">核对进度</th>
-                {onDeleteOrder && <th className="py-3 px-3 text-right">操作</th>}
+                <th className="py-3 px-3 text-center w-12">{tr("状态", "Stav")}</th>
+                <th className="py-3 px-3">{tr("货单名称 / 批次", "Názov dokladu")}</th>
+                <th className="py-3 px-3">{tr("供应商", "Dodávateľ")}</th>
+                <th className="py-3 px-3 text-center">{tr("品类种类", "Počet položiek")}</th>
+                <th className="py-3 px-3 text-right">{tr("应收数量", "Očakávané množstvo")}</th>
+                <th className="py-3 px-3 text-right">{tr("实收数量", "Prijaté množstvo")}</th>
+                <th className="py-3 px-3 text-center w-24">{tr("核对进度", "Priebeh kontroly")}</th>
+                {onDeleteOrder && <th className="py-3 px-3 text-right">{tr("操作", "Akcie")}</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -281,9 +294,9 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                           {order.title}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 font-normal mt-0.5 flex items-center gap-1">
+                      <div className="text-sm text-slate-400 font-normal mt-0.5 flex items-center gap-1">
                         <Calendar className="w-3 h-3" />
-                        <span>建单: {order.createdAt}</span>
+                        <span>{tr("建单", "Vytvorené")}: {order.createdAt}</span>
                       </div>
                     </td>
 
@@ -291,33 +304,33 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                     <td className="py-3 px-3 text-slate-700">
                       <div className="flex items-start gap-1">
                         <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="min-w-0 max-w-[140px] [overflow-wrap:anywhere]">{order.supplier || '未填'}</span>
+                        <span className="min-w-0 max-w-[140px] [overflow-wrap:anywhere]">{supplierLabels.get(order.id)}</span>
                       </div>
                     </td>
 
                     {/* Item count */}
                     <td className="py-3 px-3 text-center font-mono-numbers text-slate-800 font-medium">
-                      {order.items.length} 款
-                      <div className="text-[10px] text-slate-400 font-normal">
-                        ({matchedItemCount} 款齐套)
+                      {order.items.length} {tr("款", "pol.")}
+                      <div className="text-sm text-slate-400 font-normal">
+                        ({matchedItemCount} {tr("种商品足量到货", "úplne prijatých")})
                       </div>
                     </td>
 
                     {/* Expected Qty */}
                     <td className="py-3 px-3 text-right font-mono-numbers font-medium text-slate-700">
-                      {totalExpected} 件
+                      {totalExpected} {tr("件", "ks")}
                     </td>
 
                     {/* Received Qty */}
                     <td className="py-3 px-3 text-right font-mono-numbers font-bold text-slate-900">
-                      {totalReceived} 件
+                      {totalReceived} {tr("件", "ks")}
                       {diffQty !== 0 && (
                         <div
-                          className={`text-[10px] font-medium ${
+                          className={`text-sm font-medium ${
                             diffQty > 0 ? 'text-purple-600' : 'text-rose-600'
                           }`}
                         >
-                          {diffQty > 0 ? `+${diffQty}` : diffQty} 件
+                          {diffQty > 0 ? `+${diffQty}` : diffQty} {tr("件", "ks")}
                         </div>
                       )}
                     </td>
@@ -351,7 +364,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                           />
                         </svg>
                         <span
-                          className={`absolute inset-0 flex items-center justify-center text-[10px] font-bold font-mono-numbers ${
+                          className={`absolute inset-0 flex items-center justify-center text-sm font-bold font-mono-numbers ${
                             isDone ? 'text-emerald-700' : 'text-slate-800'
                           }`}
                         >

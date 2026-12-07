@@ -78,18 +78,16 @@ export class StocktakeService {
     if (!Number.isInteger(id) || id <= 0) {
       throw validationError('无效的盘点单 ID');
     }
-    const head = await this.repo.getStocktakeById(id);
-    if (!head) {
-      throw notFoundError(`盘点单 ${id} 不存在`);
-    }
-    if (head.Status !== 'open') {
-      throw validationError('盘点单已提交');
-    }
-    const lines = await this.repo.listLines(id);
-    if (lines.length === 0) {
-      throw validationError('盘点单没有任何行，无法提交');
-    }
     return this.repo.submitStocktake(id);
+  }
+
+  async retryLine(idRaw: unknown, lineIdRaw: unknown): Promise<StocktakeLine> {
+    const id = Number(idRaw);
+    const lineId = Number(lineIdRaw);
+    if (![id, lineId].every(value => Number.isInteger(value) && value > 0 && value <= 2147483647)) {
+      throw validationError('无效的盘点单或明细 ID');
+    }
+    return this.repo.retryLine(id, lineId);
   }
 
   async deleteStocktake(idRaw: unknown, requestedBy: string): Promise<{ deleted: number }> {

@@ -1,9 +1,13 @@
+import { getImsLocale, localizeImsMessage } from '../i18n/imsMessages';
+
+export { getImsLocale, localizeImsMessage };
+
 export class ImsApiError extends Error {
   public readonly httpStatus: number;
   public readonly code: number;
 
   constructor(httpStatus: number, code: number, message: string) {
-    super(message);
+    super(localizeImsMessage(message, httpStatus));
     this.httpStatus = httpStatus;
     this.code = code;
     this.name = 'ImsApiError';
@@ -87,6 +91,17 @@ export async function imsRequest(url: string, options: RequestInit = {}): Promis
       unauthorizedHandler?.();
     }
   }
+  if (!response.ok && getImsLocale() === 'sk-SK' && response.headers.get('Content-Type')?.includes('application/json')) {
+    const payload = await response.clone().json().catch(() => null);
+    if (payload && typeof payload === 'object') {
+      for (const key of ['message', 'error']) {
+        if (typeof payload[key] === 'string') payload[key] = localizeImsMessage(payload[key], response.status);
+      }
+      const headers = new Headers(response.headers);
+      headers.delete('Content-Length');
+      return new Response(JSON.stringify(payload), { status: response.status, statusText: response.statusText, headers });
+    }
+  }
   return response;
 }
 
@@ -99,8 +114,8 @@ export async function imsFetch<T>(url: string, options: RequestInit = {}): Promi
   return parseImsEnvelope<T>(response.status, response.ok, await response.text());
 }
 
-export async function downloadImsXlsx(url: string, fallbackFilename: string): Promise<void> {
-  const res = await imsRequest(url);
+export async function downloadImsXlsx(url: string, fallbackFilename: string, options?: RequestInit): Promise<void> {
+  const res = await imsRequest(url, options);
 
   if (!res.ok) {
     let msg = `导出失败 (HTTP ${res.status})`;
@@ -124,12 +139,14 @@ export function formatQty(val: number | null | undefined): string {
   if (val === null || val === undefined) return '0';
   const num = Number(val);
   if (!Number.isFinite(num)) return '0';
-  return num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return num.toLocaleString(getImsLocale(), { maximumFractionDigits: 2 });
 }
 
 export function formatEur(val: number | null | undefined): string {
   if (val === null || val === undefined) return '—';
   const num = Number(val);
   if (!Number.isFinite(num)) return '—';
-  return `€${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return getImsLocale() === 'sk-SK'
+    ? num.toLocaleString('sk-SK', { style: 'currency', currency: 'EUR' })
+    : `€${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }

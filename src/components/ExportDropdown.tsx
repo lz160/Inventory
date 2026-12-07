@@ -1,3 +1,4 @@
+import { useReceivingLocale } from '../i18n/receiving';
 import React, { useState, useRef, useEffect } from 'react';
 import { Download, ChevronDown, FileSpreadsheet, FileCheck } from 'lucide-react';
 
@@ -13,11 +14,12 @@ export interface ExportDropdownProps {
 export const ExportDropdown: React.FC<ExportDropdownProps> = ({
   onExportPos,
   onExportAudit,
-  label = '导出文件 (.xlsx)',
+  label,
   variant = 'secondary',
   align = 'right',
   className = '',
 }) => {
+  const { tr } = useReceivingLocale();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -81,7 +83,8 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
             setIsOpen((prev) => !prev);
           }}
           className={`${getButtonStyles()} inline-flex items-center gap-0.5`}
-          title="导出 Excel 文件 (点击选择模板)"
+          title={tr("导出 Excel 文件 (点击选择模板)", "Exportovať do Excelu (vyberte šablónu)")}
+          aria-label={tr("导出 Excel 文件", "Exportovať do Excelu")}
           aria-expanded={isOpen}
           aria-haspopup="true"
         >
@@ -100,7 +103,7 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
           aria-haspopup="true"
         >
           <Download className="w-3.5 h-3.5 text-slate-500" />
-          <span>{label}</span>
+          <span>{label ?? tr("导出文件 (.xlsx)", "Exportovať súbor (.xlsx)")}</span>
           <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
         </button>
       )}
@@ -114,8 +117,8 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
           aria-orientation="vertical"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="px-3 py-1.5 border-b border-slate-100 text-[11px] font-semibold text-slate-500">
-            选择导出模板 (.xlsx 格式)
+          <div className="px-3 py-1.5 border-b border-slate-100 text-sm font-semibold text-slate-500">
+            {tr("选择导出模板 (.xlsx 格式)", "Vyberte šablónu exportu (.xlsx)")}
           </div>
 
           <div className="p-1 space-y-1">
@@ -131,11 +134,11 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="text-xs font-bold text-slate-900 group-hover:text-indigo-900 flex items-center justify-between">
-                  <span>1. POS 系统导入模板</span>
-                  <span className="text-[10px] text-indigo-600 font-mono font-medium">10列</span>
+                  <span>{tr("1. POS 系统导入模板", "1. Šablóna na import do POS")}</span>
+                  <span className="text-sm text-indigo-600 font-mono font-medium">{tr("10列", "10 stĺpcov")}</span>
                 </div>
-                <div className="text-[11px] text-slate-500 group-hover:text-slate-600 mt-0.5 leading-tight">
-                  模板同导入规范，<strong className="text-slate-700 font-medium">“数量”列填实到数量</strong>，便于直接导入POS入库
+                <div className="text-sm text-slate-500 group-hover:text-slate-600 mt-0.5 leading-tight">
+                  {tr("模板同导入规范，", "Formát zodpovedá šablóne na import. ")}<strong className="text-slate-700 font-medium">{tr("“数量”列填实到数量", "Stĺpec množstva obsahuje prijaté množstvo")}</strong>{tr("，便于直接导入POS入库", " na priamy import do pokladničného systému.")}
                 </div>
               </div>
             </button>
@@ -152,11 +155,11 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="text-xs font-bold text-slate-900 group-hover:text-indigo-900 flex items-center justify-between">
-                  <span>2. 进货差异核对表</span>
-                  <span className="text-[10px] text-emerald-600 font-mono font-medium">17列</span>
+                  <span>{tr("2. 进货差异核对表", "2. Prehľad rozdielov pri príjme")}</span>
+                  <span className="text-sm text-emerald-600 font-mono font-medium">{tr("17列", "17 stĺpcov")}</span>
                 </div>
-                <div className="text-[11px] text-slate-500 group-hover:text-slate-600 mt-0.5 leading-tight">
-                  显示<strong className="text-slate-700 font-medium">到货数量与货单差异</strong>、破损数、单价偏差与对账状态
+                <div className="text-sm text-slate-500 group-hover:text-slate-600 mt-0.5 leading-tight">
+                  {tr("显示", "Zobrazuje ")}<strong className="text-slate-700 font-medium">{tr("到货数量与货单差异", "rozdiely medzi prijatým množstvom a dokladom")}</strong>{tr("、破损数、单价偏差与对账状态", ", poškodené kusy, cenové rozdiely a stav kontroly.")}
                 </div>
               </div>
             </button>

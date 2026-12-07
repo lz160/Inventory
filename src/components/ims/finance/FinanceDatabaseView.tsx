@@ -10,7 +10,10 @@ import {
   Check,
   X,
   Database,
+  CirclePause,
+  CirclePlay,
 } from 'lucide-react';
+import { formatDisplayDate } from '../formatDisplay';
 import { useIms } from '../../../context/ImsContext';
 import { roundCurrency } from '../../../modules/finance/calculations';
 import type {
@@ -58,7 +61,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
     start_date: '',
     note: '',
   });
-  const [confirmDelEmpId, setConfirmDelEmpId] = useState<number | null>(null);
+  const [changingEmployeeStatus, setChangingEmployeeStatus] = useState(false);
 
   // ===== 2. 供应商 (Invoice Companies) =====
   const [supCreate, setSupCreate] = useState({
@@ -136,14 +139,21 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
     }
   };
 
-  const handleDeleteEmployee = async (id: number) => {
+  const handleEmployeeStatus = async (employee: EmployeeRecord) => {
+    const active = employee.is_active === 0;
+    setChangingEmployeeStatus(true);
     try {
-      await apiCall(`/api/finance/employees/${id}`, { method: 'DELETE' });
-      setConfirmDelEmpId(null);
-      showToast(zh ? '员工档案已删除' : 'Zamestnanec bol odstránený', 'success');
+      await apiCall(`/api/finance/employees/${employee.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active }),
+      });
+      showToast(active ? (zh ? '员工档案已启用' : 'Zamestnanec bol aktivovaný')
+        : (zh ? '员工档案已停用' : 'Zamestnanec bol deaktivovaný'), 'success');
       await onRefresh();
     } catch (err: any) {
-      showToast(err?.message || (zh ? '删除失败' : 'Odstránenie zlyhalo'), 'error');
+      showToast(err?.message || (zh ? '员工状态更新失败' : 'Nepodarilo sa zmeniť stav zamestnanca'), 'error');
+    } finally {
+      setChangingEmployeeStatus(false);
     }
   };
 
@@ -299,11 +309,11 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
           <Database className="w-4 h-4 text-indigo-600 shrink-0" />
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              {zh ? '基础档案与支出配置数据库' : 'Databázy zamestnancov, dodávateľov, daní a typov'}
+              {zh ? '财务资料' : 'Databázy zamestnancov, dodávateľov, daní a typov'}
             </h3>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-sm text-slate-500">
               {zh
-                ? '统一查看、创建与编辑人事档案、供应商名录、税务种类及支出类型，修改后自动同步至台账与工资单识别。'
+                ? '管理员工、供应商、税种和支出类型。这些资料会用于登记支出和识别工资单。'
                 : 'Zobrazenie, pridávanie a úprava základných databáz pre výdavky a hromadné príkazy.'}
             </p>
           </div>
@@ -461,7 +471,12 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               className="w-full px-2 py-1 text-xs rounded border border-indigo-400 bg-white"
                             />
                           ) : (
-                            emp.name
+                            <>
+                              {emp.name}
+                              {emp.is_active === 0 && <span className="ml-2 rounded bg-slate-200 px-2 py-0.5 text-slate-700">
+                                {zh ? '已停用' : 'Neaktívny'}
+                              </span>}
+                            </>
                           )}
                         </td>
                         <td className="px-3 py-2 text-slate-700">
@@ -497,7 +512,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               className="px-2 py-1 text-xs font-mono-numbers rounded border border-slate-300 bg-white"
                             />
                           ) : (
-                            emp.start_date || '-'
+                            formatDisplayDate(emp.start_date || '-', lang)
                           )}
                         </td>
                         <td className="px-3 py-2 text-slate-600">
@@ -518,7 +533,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSaveEmployee(emp.id)}
-                                aria-label={`保存员工 ${emp.name}`}
+                                aria-label={zh ? `保存员工 ${emp.name}` : `Uložiť zamestnanca ${emp.name}`}
                                 className="p-1.5 rounded bg-emerald-600 text-white hover:bg-emerald-700"
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -526,27 +541,10 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setEditingEmpId(null)}
-                                aria-label="取消编辑员工"
+                                aria-label={zh ? '取消编辑员工' : 'Zrušiť úpravy zamestnanca'}
                                 className="p-1.5 rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
                               >
                                 <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ) : confirmDelEmpId === emp.id ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteEmployee(emp.id)}
-                                className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold"
-                              >
-                                {zh ? '确认' : 'Áno'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDelEmpId(null)}
-                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-[11px]"
-                              >
-                                {zh ? '取消' : 'Nie'}
                               </button>
                             </div>
                           ) : (
@@ -563,18 +561,21 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                                     note: emp.note || '',
                                   });
                                 }}
-                                aria-label={`编辑员工 ${emp.name}`}
+                                aria-label={zh ? `编辑员工 ${emp.name}` : `Upraviť zamestnanca ${emp.name}`}
                                 className="p-1.5 rounded text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
                               >
                                 <PencilLine className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmDelEmpId(emp.id)}
-                                aria-label={`删除员工 ${emp.name}`}
-                                className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                disabled={changingEmployeeStatus}
+                                onClick={() => void handleEmployeeStatus(emp)}
+                                aria-label={emp.is_active === 0
+                                  ? (zh ? `启用员工 ${emp.name}` : `Aktivovať zamestnanca ${emp.name}`)
+                                  : (zh ? `停用员工 ${emp.name}` : `Deaktivovať zamestnanca ${emp.name}`)}
+                                className="p-1.5 rounded text-slate-500 hover:bg-slate-100 hover:text-indigo-700 disabled:opacity-50"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                {emp.is_active === 0 ? <CirclePlay className="w-3.5 h-3.5" /> : <CirclePause className="w-3.5 h-3.5" />}
                               </button>
                             </div>
                           )}
@@ -596,7 +597,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
             <div className="flex items-center gap-2">
               <Building2 className="w-4 h-4 text-indigo-600" />
               <h4 className="text-sm font-bold text-slate-900">
-                {zh ? '供应商数据库 (invoice_companies)' : 'Databáza dodávateľov'}
+                {zh ? '供应商名单' : 'Databáza dodávateľov'}
               </h4>
               <span className="text-xs font-mono-numbers text-slate-500">({invoiceCompanies.length})</span>
             </div>
@@ -746,7 +747,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSaveSupplier(c.id)}
-                                aria-label={`保存供应商 ${c.name}`}
+                                aria-label={zh ? `保存供应商 ${c.name}` : `Uložiť dodávateľa ${c.name}`}
                                 className="p-1.5 rounded bg-emerald-600 text-white hover:bg-emerald-700"
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -754,7 +755,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setEditingSupId(null)}
-                                aria-label="取消编辑供应商"
+                                aria-label={zh ? '取消编辑供应商' : 'Zrušiť úpravy dodávateľa'}
                                 className="p-1.5 rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
                               >
                                 <X className="w-3.5 h-3.5" />
@@ -765,14 +766,14 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteSupplier(c.id)}
-                                className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold"
+                                className="px-2 py-1 rounded bg-rose-600 text-white text-sm font-semibold"
                               >
                                 {zh ? '确认' : 'Áno'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelSupId(null)}
-                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-[11px]"
+                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-sm"
                               >
                                 {zh ? '取消' : 'Nie'}
                               </button>
@@ -791,7 +792,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                                     note: c.note || '',
                                   });
                                 }}
-                                aria-label={`编辑供应商 ${c.name}`}
+                                aria-label={zh ? `编辑供应商 ${c.name}` : `Upraviť dodávateľa ${c.name}`}
                                 className="p-1.5 rounded text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
                               >
                                 <PencilLine className="w-3.5 h-3.5" />
@@ -799,7 +800,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelSupId(c.id)}
-                                aria-label={`删除供应商 ${c.name}`}
+                                aria-label={zh ? `删除供应商 ${c.name}` : `Vymazať dodávateľa ${c.name}`}
                                 className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -824,7 +825,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
             <div className="flex items-center gap-2">
               <Landmark className="w-4 h-4 text-indigo-600" />
               <h4 className="text-sm font-bold text-slate-900">
-                {zh ? '税务种类数据库 (tax_types)' : 'Databáza typov daní'}
+                {zh ? '税种' : 'Databáza typov daní'}
               </h4>
               <span className="text-xs font-mono-numbers text-slate-500">({taxTypes.length})</span>
             </div>
@@ -976,7 +977,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSaveTaxType(tt.id)}
-                                aria-label={`保存税种 ${tt.name}`}
+                                aria-label={zh ? `保存税种 ${tt.name}` : `Uložiť typ dane ${tt.name}`}
                                 className="p-1.5 rounded bg-emerald-600 text-white hover:bg-emerald-700"
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -984,7 +985,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setEditingTaxId(null)}
-                                aria-label="取消编辑税种"
+                                aria-label={zh ? '取消编辑税种' : 'Zrušiť úpravy typu dane'}
                                 className="p-1.5 rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
                               >
                                 <X className="w-3.5 h-3.5" />
@@ -995,14 +996,14 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteTaxType(tt.id)}
-                                className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold"
+                                className="px-2 py-1 rounded bg-rose-600 text-white text-sm font-semibold"
                               >
                                 {zh ? '确认' : 'Áno'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelTaxId(null)}
-                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-[11px]"
+                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-sm"
                               >
                                 {zh ? '取消' : 'Nie'}
                               </button>
@@ -1021,7 +1022,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                                     note: tt.note || '',
                                   });
                                 }}
-                                aria-label={`编辑税种 ${tt.name}`}
+                                aria-label={zh ? `编辑税种 ${tt.name}` : `Upraviť typ dane ${tt.name}`}
                                 className="p-1.5 rounded text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
                               >
                                 <PencilLine className="w-3.5 h-3.5" />
@@ -1029,7 +1030,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelTaxId(tt.id)}
-                                aria-label={`删除税种 ${tt.name}`}
+                                aria-label={zh ? `删除税种 ${tt.name}` : `Vymazať typ dane ${tt.name}`}
                                 className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1054,7 +1055,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
             <div className="flex items-center gap-2">
               <Tags className="w-4 h-4 text-indigo-600" />
               <h4 className="text-sm font-bold text-slate-900">
-                {zh ? '支出类型数据库 (expense_types)' : 'Databáza typov výdavkov'}
+                {zh ? '支出类型' : 'Databáza typov výdavkov'}
               </h4>
               <span className="text-xs font-mono-numbers text-slate-500">({expenseTypes.length})</span>
             </div>
@@ -1118,7 +1119,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSaveExpenseType(et.id)}
-                                aria-label={`保存支出类型 ${et.name}`}
+                                aria-label={zh ? `保存支出类型 ${et.name}` : `Uložiť typ výdavku ${et.name}`}
                                 className="p-1.5 rounded bg-emerald-600 text-white hover:bg-emerald-700"
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -1126,7 +1127,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setEditingEtId(null)}
-                                aria-label="取消编辑支出类型"
+                                aria-label={zh ? '取消编辑支出类型' : 'Zrušiť úpravy typu výdavku'}
                                 className="p-1.5 rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
                               >
                                 <X className="w-3.5 h-3.5" />
@@ -1137,14 +1138,14 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteExpenseType(et.id)}
-                                className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold"
+                                className="px-2 py-1 rounded bg-rose-600 text-white text-sm font-semibold"
                               >
                                 {zh ? '确认' : 'Áno'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelEtId(null)}
-                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-[11px]"
+                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-sm"
                               >
                                 {zh ? '取消' : 'Nie'}
                               </button>
@@ -1159,7 +1160,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                                     name: et.name,
                                   });
                                 }}
-                                aria-label={`编辑支出类型 ${et.name}`}
+                                aria-label={zh ? `编辑支出类型 ${et.name}` : `Upraviť typ výdavku ${et.name}`}
                                 className="p-1.5 rounded text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
                               >
                                 <PencilLine className="w-3.5 h-3.5" />
@@ -1167,7 +1168,7 @@ export const FinanceDatabaseView: React.FC<FinanceDatabaseViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelEtId(et.id)}
-                                aria-label={`删除支出类型 ${et.name}`}
+                                aria-label={zh ? `删除支出类型 ${et.name}` : `Vymazať typ výdavku ${et.name}`}
                                 className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />

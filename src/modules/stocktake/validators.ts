@@ -39,7 +39,7 @@ export function validateStocktakeLineInput(body: Record<string, any>): {
     throw validationError('实盘数量 (countedQty) 为必填项');
   }
   const countedQty = Number(body.countedQty);
-  if (!Number.isFinite(countedQty) || countedQty < 0) {
+  if (!Number.isFinite(Math.fround(countedQty)) || countedQty < 0) {
     throw validationError('实盘数量 (countedQty) 必须为非负有效数字');
   }
 
@@ -51,6 +51,7 @@ export function validateStocktakeLineInput(body: Record<string, any>): {
       throw validationError('低库存警戒线 (warningAt) 必须为非负有效数字');
     }
     warningAt = Math.round(w);
+    if (warningAt > 32767) throw validationError('低库存警戒线不能超过 32767');
     hasWarningAt = true;
   }
 

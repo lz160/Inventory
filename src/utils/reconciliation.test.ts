@@ -91,7 +91,7 @@ test('receiving import preserves fractional quantities and identifiers, and reje
 test('receiving import rejects an audit export and can import a fractional POS export', async () => {
   const item = { ...getSamplePurchaseItems()[0], receivedQty: 1.75, barcode: '0012345678905', itemNo: '000087' };
   for (const [exporter, canImport] of [[exportToPosImportXlsx, true], [exportToAuditResultXlsx, false]] as const) {
-    const blob = exporter([item], '测试');
+    const blob = exporter([item]);
     const book = XLSX.read(new Uint8Array(await blob.arrayBuffer()), { type: 'array' });
     const text = XLSX.utils.sheet_to_csv(book.Sheets[book.SheetNames[0]], { FS: '\t' });
     if (canImport) {
@@ -152,7 +152,7 @@ test('sortPurchaseOrders orders incomplete first, then completed by earlier comp
 
 test('exportToXlsx generates a valid spreadsheet Blob with openxml mime type', async () => {
   const items = getSamplePurchaseItems();
-  const blob = exportToXlsx(items, '测试进货单批次');
+  const blob = exportToXlsx(items);
   assert.equal(blob instanceof Blob, true);
   assert.equal(blob.type, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   assert.equal(blob.size > 1000, true);
@@ -162,6 +162,20 @@ test('exportToXlsx generates a valid spreadsheet Blob with openxml mime type', a
   const bytes = new Uint8Array(arrayBuffer);
   assert.equal(bytes[0], 0x50); // 'P'
   assert.equal(bytes[1], 0x4b); // 'K'
+  assert.deepEqual(XLSX.read(bytes, { type: 'array' }).SheetNames, ['sheet1']);
+});
+
+test('unauthorized receiving exports keep the template but have no purchase cost cells', async () => {
+  const [item] = getSamplePurchaseItems();
+  for (const [exporter, column] of [[exportToPosImportXlsx, 'I'], [exportToAuditResultXlsx, 'L']] as const) {
+    const permitted = XLSX.read(await exporter([item], true).arrayBuffer()).Sheets.sheet1;
+    assert.equal(permitted[column + '1'].v, '单价2');
+    assert.equal(permitted[column + '2'].v, item.unitPrice2);
+    const restricted = XLSX.read(await exporter([item], false).arrayBuffer()).Sheets.sheet1;
+    assert.equal(restricted[column + '1'].v, '单价2');
+    assert.equal(restricted[column + '2'], undefined);
+    assert.equal(restricted['F2'].v, item.barcode);
+  }
 });
 
 test('exportToPosImportXlsx matches standard 10-column POS format and uses receivedQty', async () => {
@@ -202,27 +216,33 @@ test('exportToPosImportXlsx matches standard 10-column POS format and uses recei
     },
   ];
 
-  const blob = exportToPosImportXlsx(items, 'POS导出测试');
+  const blob = exportToPosImportXlsx(items);
   assert.equal(blob instanceof Blob, true);
   assert.equal(blob.type, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 
   const arrayBuffer = await blob.arrayBuffer();
-  const workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array' });
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
+  const workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array', cellNF: true });
+  assert.deepEqual(workbook.SheetNames, ['sheet1']);
+  const sheet = workbook.Sheets.sheet1;
+  assert.equal(sheet['!ref'], 'A1:J3');
+  assert.equal(sheet.A1.v, '序号');
+  for (const cell of [sheet.A1, sheet.A2, sheet.A3]) {
+    assert.equal(cell.t, 's');
+    assert.equal(cell.z, '@');
+  }
   const jsonRows = XLSX.utils.sheet_to_json<any>(sheet);
 
   assert.equal(jsonRows.length, 2);
 
   // Validate row 1
-  assert.equal(jsonRows[0]['序号'], 1);
+  assert.equal(jsonRows[0]['序号'], '');
   assert.equal(jsonRows[0]['品名'], 'SK-II神仙水');
   assert.equal(jsonRows[0]['条码'], '4979004070008');
   assert.equal(jsonRows[0]['数量'], 20); // receivedQty
   assert.equal(jsonRows[0]['供应商'], '日韩美妆社');
 
   // Validate row 2 (with receivedQty === 0 included)
-  assert.equal(jsonRows[1]['序号'], 2);
+  assert.equal(jsonRows[1]['序号'], '');
   assert.equal(jsonRows[1]['条码'], '0887167485488');
   assert.equal(jsonRows[1]['数量'], 0); // receivedQty 0 preserved
 });

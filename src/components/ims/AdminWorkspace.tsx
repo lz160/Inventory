@@ -1,4 +1,6 @@
+import { ReloadButton } from './ReloadButton';
 import React, { useCallback, useEffect, useState } from 'react';
+import { ImsApiError } from '../../utils/imsApi';
 import {
   Users,
   Store,
@@ -29,7 +31,7 @@ interface StoreRow {
   hasSaleDataConfig: boolean;
 }
 
-export const AdminWorkspace: React.FC = () => {
+export const AdminWorkspace: React.FC<{ onOpenModules?: () => void }> = ({ onOpenModules }) => {
   const { lang, toggleLang, t, user, apiCall, showToast, logout, refreshAuthStatus } = useIms();
 
   const [activeTab, setActiveTab] = useState<AdminSidebarTab>('accounts');
@@ -66,12 +68,12 @@ export const AdminWorkspace: React.FC = () => {
             ? prev.copyFromStoreId
             : res.rows[0]?.id || 0,
       }));
-    } catch (err: any) {
-      showToast(err?.message || '读取门店列表失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('storeListFailed'), 'error');
     } finally {
       setLoadingStores(false);
     }
-  }, [apiCall, showToast]);
+  }, [apiCall, showToast, t]);
 
   useEffect(() => {
     loadStores();
@@ -113,8 +115,8 @@ export const AdminWorkspace: React.FC = () => {
       setIsAddStoreOpen(false);
       await Promise.all([loadStores(), refreshAuthStatus()]);
       showToast(lang === 'zh' ? '门店已新增' : 'Predajňa pridaná', 'success');
-    } catch (err: any) {
-      showToast(err?.message || '新增门店失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('storeCreateFailed'), 'error');
     } finally {
       setAddingStore(false);
     }
@@ -134,8 +136,8 @@ export const AdminWorkspace: React.FC = () => {
       setEditingStore(null);
       await Promise.all([loadStores(), refreshAuthStatus()]);
       showToast(lang === 'zh' ? '门店信息已更新' : 'Predajňa aktualizovaná', 'success');
-    } catch (err: any) {
-      showToast(err?.message || '修改门店信息失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('storeUpdateFailed'), 'error');
     } finally {
       setSavingStoreEdit(false);
     }
@@ -150,8 +152,8 @@ export const AdminWorkspace: React.FC = () => {
       }
       await Promise.all([loadStores(), refreshAuthStatus()]);
       showToast(lang === 'zh' ? '门店已删除' : 'Predajňa vymazaná', 'success');
-    } catch (err: any) {
-      showToast(err?.message || '删除门店失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('storeDeleteFailed'), 'error');
     }
   };
 
@@ -169,11 +171,11 @@ export const AdminWorkspace: React.FC = () => {
             </div>
             <div className="min-w-0">
               <div className="text-sm font-bold text-slate-900 truncate">{t('adminConsoleTitle')}</div>
-              <div className="text-[11px] text-slate-500 truncate">{t('appTitle')}</div>
+              <div className="text-sm text-slate-500 truncate">{t('appTitle')}</div>
             </div>
           </div>
 
-          <nav className="space-y-1" aria-label="管理员侧边栏导航">
+          <nav className="space-y-1" aria-label={t('adminNavigation')}>
             <button
               type="button"
               data-testid="admin-nav-accounts"
@@ -216,7 +218,7 @@ export const AdminWorkspace: React.FC = () => {
           {user && (
             <div className="px-2 py-1 text-xs">
               <div className="font-semibold text-slate-900 truncate">{user.displayName}</div>
-              <div className="text-[11px] text-slate-500 font-mono-numbers truncate">
+              <div className="text-sm text-slate-500 font-mono-numbers truncate">
                 {user.username} · {t('userRoleAdmin')}
               </div>
             </div>
@@ -266,6 +268,12 @@ export const AdminWorkspace: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenModules && (
+              <button type="button" onClick={onOpenModules}
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold">
+                {t('moduleBackToSelect')}
+              </button>
+            )}
             <button
               type="button"
               data-testid="admin-mobile-logout-btn"
@@ -281,11 +289,13 @@ export const AdminWorkspace: React.FC = () => {
               type="button"
               onClick={toggleLang}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-              title="Switch zh / sk"
+              aria-label={t('switchLanguage')}
+              title={t('switchLanguage')}
             >
               <Languages className="w-3.5 h-3.5 text-indigo-600" />
               <span>{lang === 'zh' ? '中文' : 'SK'}</span>
             </button>
+            <ReloadButton />
           </div>
         </header>
 
@@ -339,7 +349,7 @@ export const AdminWorkspace: React.FC = () => {
                     </h2>
                     <p className="text-xs text-slate-500 leading-relaxed">
                       {lang === 'zh'
-                        ? '创建门店或点击任意门店进入该门店专属的 SKLAD / SaleData 数据库连接调试与配置界面。'
+                        ? '添加门店，或点开已有门店设置库存库和销售库的连接。'
                         : 'Vytvorte predajňu alebo kliknutím na predajňu otvorte ladenie a konfiguráciu jej databáz SKLAD / SaleData.'}
                     </p>
                   </div>
@@ -364,7 +374,7 @@ export const AdminWorkspace: React.FC = () => {
                     <div className="text-xs font-bold text-slate-900">{t('storeAddTitle')}</div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <label className="block">
-                        <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        <span className="block text-sm font-semibold text-slate-700 mb-1">
                           {t('authStoreCodeLabel')}
                         </span>
                         <input
@@ -383,7 +393,7 @@ export const AdminWorkspace: React.FC = () => {
                         />
                       </label>
                       <label className="block">
-                        <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        <span className="block text-sm font-semibold text-slate-700 mb-1">
                           {t('authStoreNameLabel')}
                         </span>
                         <input
@@ -393,7 +403,7 @@ export const AdminWorkspace: React.FC = () => {
                           onChange={(e) =>
                             setAddStoreForm((p) => ({ ...p, storeName: e.target.value }))
                           }
-                          placeholder={lang === 'zh' ? 'Bratislava 分店' : 'Bratislava Pobočka'}
+                          placeholder={lang === 'zh' ? 'Bratislava 分店' : 'Pobočka Bratislava'}
                           required
                           className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
                         />
@@ -415,7 +425,7 @@ export const AdminWorkspace: React.FC = () => {
                           />
                           <span>
                             {lang === 'zh'
-                              ? '从已有门店复制 SKLAD / SaleData 连接配置'
+                              ? '复制已有门店的库存库和销售库连接设置'
                               : 'Skopírovať nastavenia SKLAD / SaleData z predajne'}
                           </span>
                         </label>
@@ -473,7 +483,7 @@ export const AdminWorkspace: React.FC = () => {
                       <span className="font-mono-numbers">{editingStore.storeCode}</span>
                     </div>
                     <label className="block max-w-md">
-                      <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      <span className="block text-sm font-semibold text-slate-700 mb-1">
                         {t('authStoreNameLabel')}
                       </span>
                       <input
@@ -534,8 +544,8 @@ export const AdminWorkspace: React.FC = () => {
                               </span>
                             </div>
                             <div className="text-xs text-slate-500">
-                              SKLAD: {s.hasSkladConfig ? '已单独配置' : '默认/环境'} · SaleData:{' '}
-                              {s.hasSaleDataConfig ? '已单独配置' : '默认/环境'}
+                              SKLAD: {s.hasSkladConfig ? t('storeDbConfigured') : t('storeDbDefault')} · SaleData:{' '}
+                              {s.hasSaleDataConfig ? t('storeDbConfigured') : t('storeDbDefault')}
                             </div>
                           </div>
 
@@ -553,7 +563,7 @@ export const AdminWorkspace: React.FC = () => {
                               setEditingStore(s);
                               setEditStoreForm({ storeName: s.storeName });
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
                             <PencilLine className="w-3 h-3" />
                             <span>{t('storeEditAction')}</span>
@@ -565,14 +575,14 @@ export const AdminWorkspace: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteStore(s.id)}
-                                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap"
+                                  className="px-2.5 py-1 rounded-lg text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap"
                                 >
                                   {t('confirm')}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteStoreId(null)}
-                                  className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-600 whitespace-nowrap"
+                                  className="px-2 py-1 rounded-lg text-sm font-semibold border border-slate-200 bg-white text-slate-600 whitespace-nowrap"
                                 >
                                   {t('cancel')}
                                 </button>
@@ -581,7 +591,7 @@ export const AdminWorkspace: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteStoreId(s.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50 whitespace-nowrap"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50 whitespace-nowrap"
                               >
                                 <Trash2 className="w-3 h-3" />
                                 <span>{t('storeDeleteAction')}</span>

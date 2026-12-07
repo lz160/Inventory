@@ -1,18 +1,15 @@
 import type { parseInventoryWorkbook } from '../inventory/excelTemplate';
 import type { CategoryDef } from '../sales/category-rules';
-import type { Source } from '../supplierImport/conversion';
 
 export const MAX_WORKBOOK_BYTES = 24 * 1024 * 1024;
 
 interface WorkbookJobOptions {
   receiving: { filename: string };
-  supplier: { filename: string };
   inventory: { categories: CategoryDef[]; includeCost: boolean };
 }
 
 interface WorkbookResults {
   receiving: string;
-  supplier: Source[];
   inventory: ReturnType<typeof parseInventoryWorkbook>;
 }
 

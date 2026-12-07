@@ -15,6 +15,9 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { DbTargetStatus, StoreSummary, useIms } from '../../context/ImsContext';
+import { getDbStatusMessage } from '../../i18n/dbStatus';
+import { TRANSLATIONS } from '../../i18n/translations';
+import { getImsLocale, ImsApiError } from '../../utils/imsApi';
 
 export type DbTargetKey = 'sklad' | 'saledata';
 
@@ -152,8 +155,9 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
       const res = await apiCall<DbConfigPayload>(`/api/ims/db-config?storeId=${store.id}`);
       setSklad(toFormState(res.sklad));
       setSaledata(toFormState(res.saledata));
-    } catch (err: any) {
-      showToast(err?.message || '读取数据库连接配置失败', 'error');
+    } catch (error) {
+      const language = getImsLocale() === 'sk-SK' ? 'sk' : 'zh';
+      showToast(error instanceof ImsApiError ? error.message : TRANSLATIONS[language].dbConfigLoadFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -217,10 +221,10 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
           'success'
         );
       } else {
-        showToast(res.reason || '连接测试失败', 'error');
+        showToast(getDbStatusMessage(lang, res, 'dbTestFailed'), 'error');
       }
-    } catch (err: any) {
-      showToast(err?.message || '连接测试请求失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('dbTestRequestFailed'), 'error');
     } finally {
       setTestingTarget((prev) => ({ ...prev, [target]: false }));
     }
@@ -259,15 +263,15 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
       showToast(
         allOk
           ? lang === 'zh'
-            ? '所选门店连接配置已保存并立即生效'
+            ? '这家门店的数据库连接设置已保存'
             : 'Nastavenia predajne uložené a aktívne'
           : lang === 'zh'
-          ? '配置已保存至所选门店配置库，但部分数据库仍暂不可达'
+          ? '设置已保存，部分数据库未连接。请检查连接后重试。'
           : 'Nastavenia uložené, ale niektorá databáza nie je dostupná',
         allOk ? 'success' : 'info'
       );
-    } catch (err: any) {
-      showToast(err?.message || '保存数据库配置失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('dbConfigSaveFailed'), 'error');
     } finally {
       setSaving(false);
     }
@@ -292,12 +296,12 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
       }
       showToast(
         lang === 'zh'
-          ? '已清除当前门店手动覆盖并恢复为环境变量默认配置'
+          ? '这家门店已恢复使用默认连接设置。'
           : 'Lokálne nastavenia odstránené, obnovené predvolené z ENV',
         'success'
       );
-    } catch (err: any) {
-      showToast(err?.message || '恢复默认失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('dbConfigResetFailed'), 'error');
     } finally {
       setResetting(false);
     }
@@ -344,14 +348,14 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
                 <p className="text-xs text-slate-500 mt-0.5">{desc}</p>
               </div>
             </div>
-            <div className="text-right text-[11px] font-medium text-slate-500 whitespace-nowrap">
+            <div className="text-right text-sm font-medium text-slate-500 whitespace-nowrap">
               {renderSourceText(form.source)}
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="sm:col-span-2 block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('dbFieldServer')}
               </span>
               <input
@@ -363,14 +367,14 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
                   setForm((prev) => ({ ...prev, server: value }));
                   setTestResults((prev) => ({ ...prev, [target]: undefined }));
                 }}
-                placeholder="192.168.1.100 或 sql.store.sk"
+                placeholder={t('dbHostPlaceholder')}
                 autoComplete="off"
                 className="w-full px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
               />
             </label>
 
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('dbFieldPort')}
               </span>
               <input
@@ -391,7 +395,7 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('dbFieldDatabase')}
               </span>
               <input
@@ -409,7 +413,7 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
             </label>
 
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('dbFieldUser')}
               </span>
               <input
@@ -430,7 +434,7 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
 
           <div>
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('dbFieldPassword')}
               </span>
               <div className="relative">
@@ -455,7 +459,7 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
                   type="button"
                   onClick={() => setShowPassword((prev) => ({ ...prev, [target]: !prev[target] }))}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
-                  aria-label="Toggle password visibility"
+                  aria-label={showPassword[target] ? t('hidePassword') : t('showPassword')}
                 >
                   {isVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -514,7 +518,7 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
               ) : (
                 <div className="flex items-start gap-1.5 text-rose-700 font-medium leading-snug">
                   <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span className="break-words">{testResult.reason}</span>
+                  <span className="break-words">{getDbStatusMessage(lang, testResult, 'dbTestFailed')}</span>
                 </div>
               )
             ) : liveStatus.ok ? (
@@ -524,7 +528,7 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
                   {dbMode === 'sqlite-seed'
                     ? lang === 'zh'
                       ? '当前沙盒演示运行中'
-                      : 'Sandbox aktívny'
+                      : 'Skúšobný režim je aktívny'
                     : lang === 'zh'
                     ? '当前连接状态正常'
                     : 'Pripojenie aktívne'}
@@ -534,8 +538,7 @@ export const StoreSqlConfigPanel: React.FC<StoreSqlConfigPanelProps> = ({
               <div className="flex items-start gap-1.5 text-amber-700 font-medium leading-snug">
                 <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span className="break-words">
-                  {liveStatus.reason ||
-                    (lang === 'zh' ? '当前连接未就绪' : 'Pripojenie nie je aktívne')}
+                  {getDbStatusMessage(lang, liveStatus, 'dbStatusNotReady')}
                 </span>
               </div>
             )}

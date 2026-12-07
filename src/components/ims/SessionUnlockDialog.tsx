@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { LockKeyhole } from 'lucide-react';
-import { MAX_PASSWORD_LENGTH } from '../../core/auth/passwordPolicy';
 import { useIms } from '../../context/ImsContext';
 import { ImsApiError } from '../../utils/imsApi';
 
@@ -80,7 +79,6 @@ export function SessionUnlockDialog() {
             type="password"
             autoComplete="current-password"
             required
-            maxLength={MAX_PASSWORD_LENGTH}
             disabled={submitting || signingOut}
             value={password}
             onChange={(event) => setPassword(event.target.value)}

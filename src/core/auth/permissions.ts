@@ -6,6 +6,10 @@ export type PermissionKey =
   | 'stocktake'
   | 'sales'
   | 'finance'
+  | 'leave'
+  | 'attendance'
+  | 'attendance_edit'
+  | 'attendance_backfill'
   | 'db_settings'
   | 'user_mgmt';
 
@@ -15,6 +19,10 @@ export const ALL_PERMISSION_KEYS: readonly PermissionKey[] = [
   'stocktake',
   'sales',
   'finance',
+  'leave',
+  'attendance',
+  'attendance_edit',
+  'attendance_backfill',
   'db_settings',
   'user_mgmt',
 ] as const;
@@ -33,7 +41,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, readonly PermissionKey[]
   staff: ['receiving', 'inventory', 'stocktake'],
 };
 
-export type PermittedWorkspace = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'finance' | 'settings';
+export type PermittedWorkspace = 'receiving' | 'inventory' | 'stocktake' | 'sales' | 'finance' | 'leave' | 'settings';
 
 export interface PermissionSubject {
   role: UserRole;
@@ -50,6 +58,8 @@ export function isValidUserRole(value: unknown): value is UserRole {
 }
 
 export function isPermissionAllowedForRole(role: UserRole, perm: PermissionKey): boolean {
+  if (perm === 'attendance_edit' || perm === 'attendance_backfill') return role === 'director';
+  if (perm === 'leave' || perm === 'attendance') return true;
   if (role === 'admin') {
     return (ADMIN_ALLOWED_PERMISSIONS as readonly string[]).includes(perm);
   }
@@ -68,6 +78,10 @@ export function normalizePermissions(raw: unknown, fallbackRole?: UserRole): Per
         set.add(perm);
       }
     }
+  }
+  if (!set.has('leave')) {
+    set.delete('attendance_edit');
+    set.delete('attendance_backfill');
   }
   // Order deterministically according to ALL_PERMISSION_KEYS
   return ALL_PERMISSION_KEYS.filter((key) => set.has(key));
@@ -93,7 +107,7 @@ export function hasAnyPermission(
 export function canViewCostAndMargin(
   subject: { role?: UserRole } | null | undefined
 ): boolean {
-  return Boolean(subject && subject.role !== 'staff');
+  return subject?.role === 'admin' || subject?.role === 'director' || subject?.role === 'manager';
 }
 
 export function canAccessStore(subject: StoreAccessSubject | null | undefined, storeId: number): boolean {
@@ -121,6 +135,7 @@ export function getFirstPermittedWorkspace(
   if (hasPermission(subject, 'stocktake')) return 'stocktake';
   if (hasPermission(subject, 'sales')) return 'sales';
   if (hasPermission(subject, 'finance')) return 'finance';
+  if (hasAnyPermission(subject, ['leave', 'attendance'])) return 'leave';
   if (hasAnyPermission(subject, ['db_settings', 'user_mgmt'])) return 'settings';
   return null;
 }
@@ -135,6 +150,7 @@ export function isWorkspacePermitted(
   if (workspace === 'stocktake') return hasPermission(subject, 'stocktake');
   if (workspace === 'sales') return hasPermission(subject, 'sales');
   if (workspace === 'finance') return hasPermission(subject, 'finance');
+  if (workspace === 'leave') return hasAnyPermission(subject, ['leave', 'attendance']);
   if (workspace === 'settings') return true;
   return false;
 }

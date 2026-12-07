@@ -1,3 +1,4 @@
+import { useIms } from '../context/ImsContext';
 import React, { useState } from 'react';
 import { PurchaseOrder } from '../utils/reconciliation';
 import { Layers, Plus, CheckSquare, Square, Trash2, Edit3, Check } from 'lucide-react';
@@ -19,6 +20,8 @@ export const MultiOrderBar: React.FC<MultiOrderBarProps> = ({
   onDeleteOrder,
   onRenameOrder,
 }) => {
+  const { lang } = useIms();
+  const say = (zh: string, sk: string) => lang === 'zh' ? zh : sk;
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
 
@@ -46,27 +49,27 @@ export const MultiOrderBar: React.FC<MultiOrderBarProps> = ({
             <Layers className="w-3.5 h-3.5" />
           </div>
           <span className="text-xs font-bold text-slate-800">
-            多单据同时核对工作区
+            {say('多单据同时核对工作区', 'Kontrola viacerých dokladov')}
           </span>
-          <span className="text-[11px] text-slate-500">
-            (已激活 <strong className="text-indigo-600 font-mono-numbers">{activeCount}</strong> / {orders.length} 张单据，扫码将全单联合匹配)
+          <span className="text-sm text-slate-500">
+            {say(`已激活 ${activeCount} / ${orders.length} 张单据，扫码将全单联合匹配`, `Aktívne doklady: ${activeCount}/${orders.length}`)}
           </span>
         </div>
 
         <div className="flex items-center gap-2 self-end sm:self-auto text-xs">
           <button
             onClick={() => onSelectAllOrders(activeCount < orders.length)}
-            className="text-[11px] text-slate-600 hover:text-indigo-600 font-medium transition-colors"
+            className="text-sm text-slate-600 hover:text-indigo-600 font-medium transition-colors"
           >
-            {activeCount === orders.length ? '取消全选' : '全选所有单据'}
+            {activeCount === orders.length ? say('取消全选', 'Zrušiť výber') : say('全选所有单据', 'Vybrať všetky doklady')}
           </button>
           <span className="text-slate-300">|</span>
           <button
             onClick={onAddNewOrder}
-            className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+            className="text-sm font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>新建/导入新单据</span>
+            <span>{say('新建/导入新单据', 'Nový doklad alebo import')}</span>
           </button>
         </div>
       </div>
@@ -116,12 +119,12 @@ export const MultiOrderBar: React.FC<MultiOrderBarProps> = ({
                   <span className="font-semibold truncate max-w-[150px]" title={order.title}>
                     {order.title}
                   </span>
-                  <span className="text-[10px] text-slate-400 font-mono-numbers">
-                    ({order.items.length}款 · {totalReceived}/{totalExpected}件)
+                  <span className="text-sm text-slate-400 font-mono-numbers">
+                    ({order.items.length} {say('款', 'pol.')} · {totalReceived}/{totalExpected} {say('件', 'ks')})
                   </span>
                   {isDone && (
-                    <span className="text-[10px] text-emerald-600 font-bold font-mono">
-                      [齐]
+                    <span className="text-sm text-emerald-600 font-bold font-mono">
+                      {say('[齐]', 'Úplné')}
                     </span>
                   )}
                 </div>
@@ -132,7 +135,7 @@ export const MultiOrderBar: React.FC<MultiOrderBarProps> = ({
                   type="button"
                   onClick={(e) => handleStartRename(order, e)}
                   className="p-0.5 text-slate-400 hover:text-slate-700"
-                  title="重命名单据"
+                  title={say('重命名单据', 'Premenovať doklad')}
                 >
                   <Edit3 className="w-3 h-3" />
                 </button>
@@ -144,7 +147,7 @@ export const MultiOrderBar: React.FC<MultiOrderBarProps> = ({
                       onDeleteOrder(order.id);
                     }}
                     className="p-0.5 text-slate-400 hover:text-rose-600"
-                    title="删除此单据"
+                    title={say('删除此单据', 'Odstrániť doklad')}
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>

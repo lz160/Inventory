@@ -1,13 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { CashCountPanel } from './CashCountPanel';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   PencilLine,
   Trash2,
   RotateCcw,
-  X,
+  ArrowLeft,
   Loader2,
   Banknote,
 } from 'lucide-react';
+import { formatDisplayDate } from '../formatDisplay';
 import { useIms } from '../../../context/ImsContext';
 import { formatEur } from '../../../utils/imsApi';
 import {
@@ -48,12 +50,12 @@ const EMPTY_FORM = (): IncomeFormState => ({
   vat_rate: '23',
 });
 
-export const FinanceIncomeView: React.FC = () => {
+export function FinanceIncomeView({ initialDate }: { initialDate?: string }) {
   const { lang, apiCall, showToast } = useIms();
   const zh = lang === 'zh';
 
-  const [from, setFrom] = useState(getMonthStartIso);
-  const [to, setTo] = useState(getTodayIso);
+  const [from, setFrom] = useState(() => initialDate ?? getMonthStartIso());
+  const [to, setTo] = useState(() => initialDate ?? getTodayIso());
 
   const monthRange = getFinanceDatePresetRange('month');
   const yearRange = getFinanceDatePresetRange('year');
@@ -64,12 +66,16 @@ export const FinanceIncomeView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isEntryOpen, setIsEntryOpen] = useState(Boolean(initialDate));
+  const entryHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (isEntryOpen) entryHeading.current?.focus();
+  }, [isEntryOpen]);
   const [editingRow, setEditingRow] = useState<IncomeRecord | null>(null);
-  const [form, setForm] = useState<IncomeFormState>(EMPTY_FORM);
+  const [form, setForm] = useState<IncomeFormState>(() => initialDate ? { ...EMPTY_FORM(), txn_date: initialDate } : EMPTY_FORM());
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [confirmDeleteInModal, setConfirmDeleteInModal] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const loadIncome = useCallback(async () => {
     setLoading(true);
@@ -111,16 +117,16 @@ export const FinanceIncomeView: React.FC = () => {
     };
   }, [rows]);
 
-  const openCreateModal = () => {
+  const openCreatePage = () => {
     setEditingRow(null);
-    setConfirmDeleteInModal(false);
+    setConfirmDelete(false);
     setForm(EMPTY_FORM());
-    setIsModalOpen(true);
+    setIsEntryOpen(true);
   };
 
-  const openEditModal = (row: IncomeRecord) => {
+  const openEditPage = (row: IncomeRecord) => {
     setEditingRow(row);
-    setConfirmDeleteInModal(false);
+    setConfirmDelete(false);
     setForm({
       txn_date: row.txn_date,
       cash_amount: String(row.cash_amount),
@@ -128,7 +134,7 @@ export const FinanceIncomeView: React.FC = () => {
       public_revenue: String(row.public_revenue),
       vat_rate: String(roundCurrency((row.vat_rate || 0) * 100)),
     });
-    setIsModalOpen(true);
+    setIsEntryOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -158,7 +164,7 @@ export const FinanceIncomeView: React.FC = () => {
         });
         showToast(zh ? '收入记录已登记' : 'Príjem bol zaevidovaný', 'success');
       }
-      setIsModalOpen(false);
+      setIsEntryOpen(false);
       await loadIncome();
     } catch (err: any) {
       showToast(err?.message || (zh ? '保存失败' : 'Uloženie zlyhalo'), 'error');
@@ -172,8 +178,8 @@ export const FinanceIncomeView: React.FC = () => {
     setDeleting(true);
     try {
       await apiCall(`/api/finance/income/${editingRow.id}`, { method: 'DELETE' });
-      setConfirmDeleteInModal(false);
-      setIsModalOpen(false);
+      setConfirmDelete(false);
+      setIsEntryOpen(false);
       setEditingRow(null);
       showToast(zh ? '收入记录已删除' : 'Záznam odstránený', 'success');
       await loadIncome();
@@ -183,6 +189,165 @@ export const FinanceIncomeView: React.FC = () => {
       setDeleting(false);
     }
   };
+
+  if (isEntryOpen) return (
+    <section data-testid="finance-income-entry" aria-labelledby="income-entry-title" className="max-w-5xl space-y-3">
+      <header className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={saving || deleting} onClick={() => setIsEntryOpen(false)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          {zh ? '返回收入列表' : 'Späť na príjmy'}
+        </button>
+        <h2 id="income-entry-title" ref={entryHeading} tabIndex={-1} className="text-sm font-bold text-slate-900 sm:text-base">
+          {editingRow ? (zh ? '编辑收入记录' : 'Upraviť príjem') : (zh ? '登记每日收入' : 'Evidencia denného príjmu')}
+        </h2>
+      </header>
+      <div className="grid gap-2">
+        <form onSubmit={handleSubmit} className="self-start space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+          <div className="grid grid-cols-2 gap-1">
+            <label className="block">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
+                {zh ? '收入登记日期' : 'Dátum transakcie'}
+              </span>
+              <input
+                type="date"
+                name="txn_date"
+                value={form.txn_date}
+                onChange={(e) => setForm((p) => ({ ...p, txn_date: e.target.value }))}
+                required
+                className="w-full min-w-0 px-1.5 py-1 text-sm tabular-nums rounded-lg border border-slate-300 bg-white text-slate-900"
+              />
+            </label>
+
+            <label className="block">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
+                {zh ? '增值税税率 (%)' : 'Sadzba DPH %'}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="100"
+                name="vat_rate"
+                value={form.vat_rate}
+                onChange={(e) => setForm((p) => ({ ...p, vat_rate: e.target.value }))}
+                className="w-full min-w-0 px-1.5 py-1 text-sm tabular-nums rounded-lg border border-slate-300 bg-white text-slate-900"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1">
+            <label className="block">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
+                {zh ? '现金收入 EUR' : 'Hotovosť EUR'}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                name="cash_amount"
+                value={form.cash_amount}
+                onChange={(e) => setForm((p) => ({ ...p, cash_amount: e.target.value }))}
+                className="w-full min-w-0 px-1.5 py-1 text-sm tabular-nums rounded-lg border border-slate-300 bg-white text-slate-900"
+              />
+            </label>
+
+            <label className="block">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
+                {zh ? '刷卡收入 EUR' : 'Karta EUR'}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                name="card_amount"
+                value={form.card_amount}
+                onChange={(e) => setForm((p) => ({ ...p, card_amount: e.target.value }))}
+                className="w-full min-w-0 px-1.5 py-1 text-sm tabular-nums rounded-lg border border-slate-300 bg-white text-slate-900"
+              />
+            </label>
+
+            <label className="block">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
+                {zh ? '对公收入 EUR' : 'Príjem na účet (EUR)'}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                name="public_revenue"
+                value={form.public_revenue}
+                onChange={(e) => setForm((p) => ({ ...p, public_revenue: e.target.value }))}
+                className="w-full min-w-0 px-1.5 py-1 text-sm tabular-nums rounded-lg border border-slate-300 bg-white text-slate-900"
+              />
+            </label>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              {editingRow && (
+                confirmDelete ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="income-confirm-delete-btn"
+                      disabled={deleting || saving}
+                      onClick={handleDeleteEditingRow}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{zh ? '确认删除' : 'Potvrdiť vymazanie'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2.5 py-2 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    >
+                      {zh ? '取消' : 'Zrušiť'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="income-delete-btn"
+                    disabled={saving}
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{zh ? '删除' : 'Vymazať'}</span>
+                  </button>
+                )
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                disabled={saving || deleting}
+                onClick={() => setIsEntryOpen(false)}
+                className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                {zh ? '取消' : 'Zrušiť'}
+              </button>
+              <button
+                type="submit"
+                data-testid="income-submit-btn"
+                disabled={saving || deleting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{zh ? '保存' : 'Uložiť'}</span>
+              </button>
+            </div>
+          </div>
+        </form>
+        <CashCountPanel disabled={saving || deleting}
+          onUseTake={cents => setForm(previous => ({ ...previous, cash_amount: (cents / 100).toFixed(2) }))} />
+      </div>
+    </section>
+  );
 
   return (
     <div data-testid="finance-income-view" className="space-y-4">
@@ -196,34 +361,34 @@ export const FinanceIncomeView: React.FC = () => {
           >
             {formatEur(kpis.total)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1 text-sm text-slate-500">
             {rows.length} {zh ? '笔记录' : 'záznamov'}
           </div>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-3.5 sm:p-4">
-          <div className="text-xs text-slate-500">{zh ? '现金收入 (Cash)' : 'Hotovosť'}</div>
+          <div className="text-xs text-slate-500">{zh ? '现金收入' : 'Hotovosť'}</div>
           <div className="mt-1 text-lg sm:text-xl font-bold text-emerald-700 font-mono-numbers">
             {formatEur(kpis.cash)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">{zh ? '收银台现金收款' : 'Pokladničná hotovosť'}</div>
+          <div className="mt-1 text-sm text-slate-500">{zh ? '收银台现金收款' : 'Pokladničná hotovosť'}</div>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-3.5 sm:p-4">
-          <div className="text-xs text-slate-500">{zh ? '刷卡收入 (Card)' : 'Karta / POS'}</div>
+          <div className="text-xs text-slate-500">{zh ? '刷卡收入' : 'Karta / POS'}</div>
           <div className="mt-1 text-lg sm:text-xl font-bold text-indigo-700 font-mono-numbers">
             {formatEur(kpis.card)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">{zh ? 'POS 刷卡与电子支付' : 'Platobný terminál'}</div>
+          <div className="mt-1 text-sm text-slate-500">{zh ? 'POS 刷卡与电子支付' : 'Platobný terminál'}</div>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-3.5 sm:p-4">
-          <div className="text-xs text-slate-500">{zh ? '对公收入 / 销项 VAT' : 'Verejný príjem / DPH'}</div>
+          <div className="text-xs text-slate-500">{zh ? '对公收入 / 收入增值税' : 'Príjem na účet / DPH na výstupe'}</div>
           <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 font-mono-numbers">
             {formatEur(kpis.pub)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500 font-mono-numbers">
-            VAT: {formatEur(kpis.vat)}
+          <div className="mt-1 text-sm text-slate-500 font-mono-numbers">
+            {zh ? 'VAT' : 'DPH'}: {formatEur(kpis.vat)}
           </div>
         </div>
       </div>
@@ -307,7 +472,7 @@ export const FinanceIncomeView: React.FC = () => {
         <button
           type="button"
           data-testid="add-income-btn"
-          onClick={openCreateModal}
+          onClick={openCreatePage}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -320,7 +485,7 @@ export const FinanceIncomeView: React.FC = () => {
         {loading ? (
           <div className="p-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-            <span>{zh ? '正在加载收入流水...' : 'Načítavajú sa príjmy...'}</span>
+            <span>{zh ? '正在读取收入记录…' : 'Načítavajú sa príjmy...'}</span>
           </div>
         ) : errorMsg ? (
           <div className="p-8 text-center space-y-2">
@@ -346,7 +511,7 @@ export const FinanceIncomeView: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={openCreateModal}
+              onClick={openCreatePage}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -357,13 +522,13 @@ export const FinanceIncomeView: React.FC = () => {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-600">
+                <tr className="border-b border-slate-200 bg-slate-50/80 text-sm font-semibold text-slate-600">
                   <th className="py-2.5 px-3 whitespace-nowrap">{zh ? '交易日期' : 'Dátum'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '现金收入' : 'Hotovosť'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '刷卡收入' : 'Karta'}</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '对公收入' : 'Verejný príjem'}</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '对公收入' : 'Príjem na účet'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '合计收入' : 'Spolu'}</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? 'VAT 税额' : 'DPH EUR'}</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '增值税金额' : 'DPH EUR'}</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '操作' : 'Akcie'}</th>
                 </tr>
               </thead>
@@ -371,7 +536,7 @@ export const FinanceIncomeView: React.FC = () => {
                 {rows.map((row) => (
                   <tr key={row.id} data-testid={`income-row-${row.id}`} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-3 font-mono-numbers font-medium text-slate-900 whitespace-nowrap">
-                      {row.txn_date}
+                      {formatDisplayDate(row.txn_date, lang)}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-numbers text-emerald-700 whitespace-nowrap">
                       {formatEur(row.cash_amount)}
@@ -391,8 +556,8 @@ export const FinanceIncomeView: React.FC = () => {
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => openEditModal(row)}
-                        aria-label={`编辑收入 ${row.txn_date}`}
+                        onClick={() => openEditPage(row)}
+                        aria-label={zh ? `编辑收入 ${row.txn_date}` : `Upraviť príjem zo dňa ${formatDisplayDate(row.txn_date, lang)}`}
                         className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
                       >
                         <PencilLine className="w-3.5 h-3.5" />
@@ -406,172 +571,6 @@ export const FinanceIncomeView: React.FC = () => {
         )}
       </div>
 
-      {/* Add / Edit Income Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-[70] bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="income-modal-title"
-            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden"
-          >
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <h3 id="income-modal-title" className="text-sm font-bold text-slate-900">
-                {editingRow ? (zh ? '编辑收入记录' : 'Upraviť príjem') : zh ? '登记每日收入' : 'Nový záznam príjmu'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                aria-label="关闭弹窗"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? '交易日期 (txn_date)' : 'Dátum (txn_date)'}
-                  </span>
-                  <input
-                    type="date"
-                    name="txn_date"
-                    value={form.txn_date}
-                    onChange={(e) => setForm((p) => ({ ...p, txn_date: e.target.value }))}
-                    required
-                    className="w-full px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? 'VAT 税率 % (vat_rate)' : 'Sadzba DPH %'}
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    max="100"
-                    name="vat_rate"
-                    value={form.vat_rate}
-                    onChange={(e) => setForm((p) => ({ ...p, vat_rate: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900"
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? '现金收入 EUR' : 'Hotovosť EUR'}
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    name="cash_amount"
-                    value={form.cash_amount}
-                    onChange={(e) => setForm((p) => ({ ...p, cash_amount: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? '刷卡收入 EUR' : 'Karta EUR'}
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    name="card_amount"
-                    value={form.card_amount}
-                    onChange={(e) => setForm((p) => ({ ...p, card_amount: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? '对公收入 EUR' : 'Verejný príjem EUR'}
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    name="public_revenue"
-                    value={form.public_revenue}
-                    onChange={(e) => setForm((p) => ({ ...p, public_revenue: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs font-mono-numbers rounded-lg border border-slate-300 bg-white text-slate-900"
-                  />
-                </label>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  {editingRow && (
-                    confirmDeleteInModal ? (
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-testid="income-modal-confirm-delete-btn"
-                          disabled={deleting || saving}
-                          onClick={handleDeleteEditingRow}
-                          className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
-                        >
-                          {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                          <span>{zh ? '确认删除' : 'Potvrdiť vymazanie'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deleting}
-                          onClick={() => setConfirmDeleteInModal(false)}
-                          className="px-2.5 py-2 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                        >
-                          {zh ? '取消' : 'Zrušiť'}
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        data-testid="income-modal-delete-btn"
-                        disabled={saving}
-                        onClick={() => setConfirmDeleteInModal(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{zh ? '删除' : 'Vymazať'}</span>
-                      </button>
-                    )
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 ml-auto">
-                  <button
-                    type="button"
-                    disabled={saving || deleting}
-                    onClick={() => setIsModalOpen(false)}
-                    className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  >
-                    {zh ? '取消' : 'Zrušiť'}
-                  </button>
-                  <button
-                    type="submit"
-                    data-testid="income-submit-btn"
-                    disabled={saving || deleting}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>{zh ? '保存' : 'Uložiť'}</span>
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

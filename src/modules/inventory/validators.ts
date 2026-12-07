@@ -151,6 +151,7 @@ export function validateCreateProductPayload(
   result.Barcode = Barcode;
   result.Nazov = Nazov;
   result.InstallDate = nowIso;
+  if (body?.Surplus !== undefined) result.Mnozstvo = result.Surplus ?? 0;
 
   return result;
 }

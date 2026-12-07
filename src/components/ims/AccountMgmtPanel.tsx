@@ -1,5 +1,6 @@
-import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '../../core/auth/passwordPolicy';
 import React, { useCallback, useEffect, useState } from 'react';
+import { AttendanceAssignments } from './AttendanceAssignments';
+import { ImsApiError } from '../../utils/imsApi';
 import {
   Users,
   Plus,
@@ -8,6 +9,9 @@ import {
   Loader2,
   ShieldCheck,
   IdCard,
+  CirclePause,
+  CirclePlay,
+  History,
 } from 'lucide-react';
 import { UserSummary, useIms } from '../../context/ImsContext';
 import {
@@ -18,7 +22,8 @@ import {
   UserRole,
   isPermissionAllowedForRole,
 } from '../../core/auth/permissions';
-import type { EmployeeRecord } from '../../modules/finance/types';
+import type { EmployeeRecord, EmployeeTransfer } from '../../modules/finance/types';
+import { formatDisplayDateTime } from './formatDisplay';
 
 interface AdminEmployeeRow extends EmployeeRecord {
   storeName?: string;
@@ -94,7 +99,10 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
     note: '',
   });
   const [creatingEmp, setCreatingEmp] = useState(false);
-  const [confirmDeleteEmpId, setConfirmDeleteEmpId] = useState<number | null>(null);
+  const [employeeDelete, setEmployeeDelete] = useState<{ id: number; step: 1 | 2 } | null>(null);
+  const [deletingEmployee, setDeletingEmployee] = useState(false);
+  const [employeeTransfers, setEmployeeTransfers] = useState<{ employee: AdminEmployeeRow; rows: EmployeeTransfer[] } | null>(null);
+  const [loadingTransfers, setLoadingTransfers] = useState(false);
 
   useEffect(() => {
     if (!empForm.store_id && stores[0]?.id) {
@@ -107,12 +115,12 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
     try {
       const res = await apiCall<{ rows: UserSummary[] }>('/api/users');
       setUsers(res.rows);
-    } catch (err: any) {
-      showToast(err?.message || '读取账户列表失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('userListFailed'), 'error');
     } finally {
       setLoading(false);
     }
-  }, [apiCall, showToast]);
+  }, [apiCall, showToast, t]);
 
   const loadEmployees = useCallback(async () => {
     setEmpLoading(true);
@@ -120,8 +128,8 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
       const query = empFilterStoreId ? `?storeId=${encodeURIComponent(empFilterStoreId)}` : '';
       const res = await apiCall<{ rows: AdminEmployeeRow[] }>(`/api/employees${query}`);
       setEmployees(res.rows);
-    } catch (err: any) {
-      showToast(err?.message || (lang === 'zh' ? '读取员工档案失败' : 'Nepodarilo sa načítať zamestnancov'), 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : (lang === 'zh' ? '读取员工档案失败' : 'Nepodarilo sa načítať zamestnancov'), 'error');
     } finally {
       setEmpLoading(false);
     }
@@ -152,6 +160,14 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
         return t('userPermStocktake');
       case 'sales':
         return t('userPermSales');
+      case 'attendance_backfill':
+        return lang === 'zh' ? '考勤补签' : 'Dodatočný zápis dochádzky';
+      case 'attendance_edit':
+        return lang === 'zh' ? '修改现有考勤记录' : 'Úprava existujúcej dochádzky';
+      case 'attendance':
+        return t('moduleAttendanceTitle');
+      case 'leave':
+        return lang === 'zh' ? '考勤表与请假登记' : 'Prehľad dochádzky a evidencia neprítomnosti';
       case 'finance':
         return t('userPermFinance');
       case 'db_settings':
@@ -166,12 +182,12 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
     perm: PermissionKey
   ) => {
     setter((prev) => {
-      if (!isPermissionAllowedForRole(prev.role, perm)) {
+      if (!isPermissionAllowedForRole(prev.role, perm) || ((perm === 'attendance_edit' || perm === 'attendance_backfill') && !prev.permissions.includes('leave'))) {
         return prev;
       }
       const exists = prev.permissions.includes(perm);
       const next = exists
-        ? prev.permissions.filter((p) => p !== perm)
+        ? prev.permissions.filter(p => p !== perm && !(perm === 'leave' && (p === 'attendance_edit' || p === 'attendance_backfill')))
         : [...prev.permissions, perm];
       return { ...prev, permissions: next };
     });
@@ -223,8 +239,8 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
       setIsAddOpen(false);
       await loadUsers();
       showToast(lang === 'zh' ? '账户已创建' : 'Účet vytvorený', 'success');
-    } catch (err: any) {
-      showToast(err?.message || '创建账户失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('userCreateFailed'), 'error');
     } finally {
       setCreating(false);
     }
@@ -264,8 +280,8 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
       setEditingUser(null);
       await Promise.all([loadUsers(), refreshAuthStatus()]);
       showToast(lang === 'zh' ? '账户权限与门店分配已更新' : 'Oprávnenia účtu uložené', 'success');
-    } catch (err: any) {
-      showToast(err?.message || '更新账户失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('userUpdateFailed'), 'error');
     } finally {
       setSavingEdit(false);
     }
@@ -277,8 +293,8 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
       setConfirmDeleteId(null);
       await loadUsers();
       showToast(lang === 'zh' ? '账户已删除' : 'Účet vymazaný', 'success');
-    } catch (err: any) {
-      showToast(err?.message || '删除账户失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('userDeleteFailed'), 'error');
     }
   };
 
@@ -311,21 +327,56 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
       }));
       showToast(lang === 'zh' ? '员工档案已添加' : 'Zamestnanec pridaný', 'success');
       await loadEmployees();
-    } catch (err: any) {
-      showToast(err?.message || (lang === 'zh' ? '添加员工失败' : 'Pridanie zlyhalo'), 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : (lang === 'zh' ? '添加员工失败' : 'Nepodarilo sa pridať zamestnanca'), 'error');
     } finally {
       setCreatingEmp(false);
     }
   };
 
+  const [changingEmployeeStatus, setChangingEmployeeStatus] = useState<number | null>(null);
+  const handleEmployeeStatus = async (employee: AdminEmployeeRow) => {
+    const active = employee.is_active === 0;
+    setChangingEmployeeStatus(employee.id);
+    try {
+      await apiCall(`/api/employees/${employee.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active }),
+      });
+      await loadEmployees();
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message :
+        (lang === 'zh' ? '更新员工状态失败' : 'Stav zamestnanca sa nepodarilo zmeniť'), 'error');
+    } finally {
+      setChangingEmployeeStatus(null);
+    }
+  };
+
   const handleDeleteEmployee = async (id: number) => {
+    if (deletingEmployee || employeeDelete?.id !== id || employeeDelete.step !== 2) return;
+    setDeletingEmployee(true);
     try {
       await apiCall(`/api/employees/${id}`, { method: 'DELETE' });
-      setConfirmDeleteEmpId(null);
+      setEmployeeDelete(null);
       showToast(lang === 'zh' ? '员工档案已删除' : 'Zamestnanec odstránený', 'success');
       await loadEmployees();
-    } catch (err: any) {
-      showToast(err?.message || (lang === 'zh' ? '删除员工失败' : 'Odstránenie zlyhalo'), 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : (lang === 'zh' ? '删除员工失败' : 'Nepodarilo sa odstrániť zamestnanca'), 'error');
+    } finally {
+      setDeletingEmployee(false);
+    }
+  };
+
+  const showEmployeeTransfers = async (employee: AdminEmployeeRow) => {
+    setLoadingTransfers(true);
+    try {
+      const { rows } = await apiCall<{ rows: EmployeeTransfer[] }>(`/api/employees/${employee.id}/transfers`);
+      setEmployeeTransfers({ employee, rows });
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message :
+        (lang === 'zh' ? '读取调店记录失败' : 'Históriu presunov sa nepodarilo načítať'), 'error');
+    } finally {
+      setLoadingTransfers(false);
     }
   };
 
@@ -337,7 +388,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
     <div className="space-y-3 pt-1">
       {/* Role Selector */}
       <div>
-        <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+        <span className="block text-sm font-semibold text-slate-700 mb-1.5">
           {t('userRoleLabel')}
         </span>
         <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100">
@@ -361,12 +412,13 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
 
       {/* Granular Permission Checkboxes */}
       <div>
-        <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+        <span className="block text-sm font-semibold text-slate-700 mb-1.5">
           {t('userPermLabel')}
         </span>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
           {ALL_PERMISSION_KEYS.filter((perm) => isPermissionAllowedForRole(form.role, perm)).map((perm) => {
             const checked = form.permissions.includes(perm);
+            const needsAttendanceTable = (perm === 'attendance_edit' || perm === 'attendance_backfill') && !form.permissions.includes('leave');
             return (
               <label
                 key={perm}
@@ -380,28 +432,34 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                   type="checkbox"
                   data-testid={`${prefix}-perm-${perm}`}
                   checked={checked}
+                  disabled={needsAttendanceTable}
                   onChange={() => togglePermInForm(setter, perm)}
                   className="w-4 h-4 rounded border-slate-300 text-indigo-600"
                 />
-                <span>{permLabel(perm)}</span>
+                <span>
+                  {permLabel(perm)}
+                  {needsAttendanceTable && <span className="block text-slate-500">
+                    {lang === 'zh' ? '先勾选「考勤表与请假登记」' : 'Najprv povoľte prehľad dochádzky a evidenciu neprítomnosti.'}
+                  </span>}
+                </span>
               </label>
             );
           })}
         </div>
-        <p className="text-[11px] text-slate-500 mt-1.5">
+        <p className="text-sm text-slate-500 mt-1.5">
           {form.role === 'admin'
             ? lang === 'zh'
-              ? '系统管理员仅负责管理账户、权限与各门店 SQL 连接设置（不操作业务模块）。'
-              : 'Správca spravuje iba účty, oprávnenia a SQL nastavenia predajní.'
+              ? '系统管理员管理账户、权限和门店 SQL 连接，也可单独获授员工请假与病假、员工签到权限。'
+              : 'Správca spravuje účty, oprávnenia a SQL nastavenia predajní a môže získať prístup k evidencii neprítomnosti a príchodov.'
             : lang === 'zh'
-            ? '经理/店长/店员仅操作业务模块并在「设置」中修改各自登录密码，无权读写门店数据库连接配置与账户门店管理。'
+            ? '经理、店长和店员可以使用获准的功能，并在「设置」里修改自己的密码。账户、门店和数据库由管理员管理。'
             : 'Riaditeľ, vedúci a personál obsluhujú prevádzkové moduly a menia iba svoje heslo; konfigurácia DB a správa účtov je vyhradená pre admina.'}
         </p>
       </div>
 
       {/* Store Assignment */}
       <div>
-        <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+        <span className="block text-sm font-semibold text-slate-700 mb-1.5">
           {t('userStoresLabel')}
         </span>
         <div className="space-y-2">
@@ -513,7 +571,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
           <div className="text-xs font-bold text-slate-900">{t('userAddTitle')}</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('authUsernameLabel')}
               </span>
               <input
@@ -527,7 +585,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
               />
             </label>
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('authDisplayNameLabel')}
               </span>
               <input
@@ -541,7 +599,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
               />
             </label>
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('authPasswordLabel')}
               </span>
               <input
@@ -551,7 +609,6 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                 onChange={(e) => setAddForm((p) => ({ ...p, password: e.target.value }))}
                 placeholder={t('authPasswordPlaceholder')}
                 required
-                minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH}
                 autoComplete="new-password"
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
               />
@@ -583,6 +640,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
 
       {/* Edit Account Form */}
       {editingUser && (
+        <>
         <form
           onSubmit={handleSaveEdit}
           data-testid="edit-user-form"
@@ -593,7 +651,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('authDisplayNameLabel')}
               </span>
               <input
@@ -605,7 +663,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
               />
             </label>
             <label className="block">
-              <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+              <span className="block text-sm font-semibold text-slate-700 mb-1">
                 {t('storeNewPasswordHint')}
               </span>
               <input
@@ -613,7 +671,6 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                 value={editForm.password}
                 onChange={(e) => setEditForm((p) => ({ ...p, password: e.target.value }))}
                 placeholder="••••"
-                minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH}
                 autoComplete="new-password"
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
               />
@@ -641,6 +698,8 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
             </button>
           </div>
         </form>
+        <AttendanceAssignments key={editingUser.id} account={editingUser} />
+        </>
       )}
 
       {/* User List */}
@@ -679,12 +738,12 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                     )}
                   </div>
 
-                  <div className="text-[11px] text-slate-600">
+                  <div className="text-sm text-slate-600">
                     <span className="font-semibold text-slate-700">{t('userStoresLabel')}: </span>
                     <span>{summarizeUserStores(u)}</span>
                   </div>
 
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-sm text-slate-500">
                     <span className="font-semibold text-slate-700">{t('userPermLabel')}: </span>
                     <span>
                       {u.permissions.length > 0
@@ -699,10 +758,10 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                     type="button"
                     data-testid={`edit-user-btn-${u.username}`}
                     onClick={() => startEditUser(u)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                   >
                     <PencilLine className="w-3 h-3" />
-                    <span>{t('storeEditAction')}</span>
+                    <span>{t('userEditAction')}</span>
                   </button>
 
                   {!isSelf && (
@@ -712,14 +771,14 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                           type="button"
                           data-testid={`confirm-delete-user-${u.username}`}
                           onClick={() => handleDeleteUser(u.id)}
-                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                          className="px-2.5 py-1.5 rounded-lg text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700"
                         >
                           {t('confirm')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-600"
+                          className="px-2 py-1.5 rounded-lg text-sm font-semibold border border-slate-200 bg-white text-slate-600"
                         >
                           {t('cancel')}
                         </button>
@@ -729,7 +788,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                         type="button"
                         data-testid={`delete-user-btn-${u.username}`}
                         onClick={() => setConfirmDeleteId(u.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50"
                       >
                         <Trash2 className="w-3 h-3" />
                         <span>{t('delete')}</span>
@@ -847,7 +906,7 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
           >
             {creatingEmp && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            <span>{lang === 'zh' ? '添加员工' : 'Pridať'}</span>
+            <span>{lang === 'zh' ? '添加员工' : 'Pridať zamestnanca'}</span>
           </button>
         </form>
 
@@ -867,6 +926,11 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
               >
                 <div className="min-w-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   <span className="font-bold text-slate-900">{emp.name}</span>
+                  {emp.is_active === 0 && (
+                    <span className="ml-2 rounded bg-slate-200 px-2 py-0.5 text-xs text-slate-700">
+                      {lang === 'zh' ? '已停用' : 'Neaktívny'}
+                    </span>
+                  )}
                   {(emp.storeName || emp.storeCode) && (
                     <>
                       <span className="text-slate-300">·</span>
@@ -883,7 +947,11 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                   {emp.start_date && (
                     <>
                       <span className="text-slate-300">·</span>
-                      <span className="font-mono-numbers text-slate-500">{emp.start_date}</span>
+                      <time dateTime={emp.start_date} className="font-mono-numbers text-slate-500">
+                        {lang === 'sk' && /^\d{4}-\d{2}-\d{2}$/.test(emp.start_date)
+                          ? new Date(`${emp.start_date}T00:00:00Z`).toLocaleDateString('sk-SK', { timeZone: 'UTC' })
+                          : emp.start_date}
+                      </time>
                     </>
                   )}
                   {emp.note && (
@@ -894,39 +962,71 @@ export const AccountMgmtPanel: React.FC<AccountMgmtPanelProps> = ({ stores }) =>
                   )}
                 </div>
 
-                {confirmDeleteEmpId === emp.id ? (
-                  <div className="inline-flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      data-testid={`confirm-delete-employee-${emp.id}`}
-                      onClick={() => handleDeleteEmployee(emp.id)}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
-                    >
-                      {t('confirm')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteEmpId(null)}
-                      className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-600"
-                    >
-                      {t('cancel')}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid={`delete-employee-btn-${emp.id}`}
-                    onClick={() => setConfirmDeleteEmpId(emp.id)}
-                    aria-label={`删除员工 ${emp.name}`}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <div className="inline-flex shrink-0 items-center gap-1">
+                  {employeeDelete?.id === emp.id ? (
+                    <>
+                      <button type="button" disabled={deletingEmployee}
+                        data-testid={employeeDelete.step === 1 ? `confirm-delete-employee-${emp.id}` : `final-delete-employee-${emp.id}`}
+                        onClick={() => {
+                          if (employeeDelete.step === 1) setEmployeeDelete({ id: emp.id, step: 2 });
+                          else void handleDeleteEmployee(emp.id);
+                        }}
+                        className="rounded-lg bg-rose-600 px-2.5 py-1 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">
+                        {employeeDelete.step === 1
+                          ? (lang === 'zh' ? '确认删除' : 'Potvrdiť odstránenie')
+                          : (lang === 'zh' ? '最终确认 · 永久删除' : 'Konečné potvrdenie · natrvalo odstrániť')}
+                      </button>
+                      <button type="button" disabled={deletingEmployee}
+                        onClick={() => setEmployeeDelete(null)}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm font-semibold text-slate-600 disabled:opacity-50">
+                        {t('cancel')}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {currentUser?.role === 'admin' && <button type="button" disabled={loadingTransfers}
+                        onClick={() => void showEmployeeTransfers(emp)}
+                        aria-label={lang === 'zh' ? `${emp.name}的调店记录` : `História presunov: ${emp.name}`}
+                        title={lang === 'zh' ? '调店记录' : 'História presunov'}
+                        className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-indigo-700 disabled:opacity-50">
+                        <History className="h-4 w-4" aria-hidden="true" />
+                      </button>}
+                      <button type="button" disabled={changingEmployeeStatus !== null || deletingEmployee}
+                        onClick={() => void handleEmployeeStatus(emp)}
+                        aria-label={`${emp.is_active === 0 ? (lang === 'zh' ? '重新启用' : 'Aktivovať') : (lang === 'zh' ? '停用' : 'Deaktivovať')} ${emp.name}`}
+                        title={emp.is_active === 0 ? (lang === 'zh' ? '重新启用' : 'Aktivovať') : (lang === 'zh' ? '停用' : 'Deaktivovať')}
+                        className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-indigo-700 disabled:opacity-50">
+                        {emp.is_active === 0 ? <CirclePlay className="h-4 w-4" /> : <CirclePause className="h-4 w-4" />}
+                      </button>
+                      {currentUser?.role === 'admin' && <button type="button" disabled={deletingEmployee}
+                        data-testid={`delete-employee-btn-${emp.id}`}
+                        onClick={() => setEmployeeDelete({ id: emp.id, step: 1 })}
+                        aria-label={`${t('employeeDelete')} ${emp.name}`}
+                        title={t('employeeDelete')}
+                        className="rounded p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50">
+                        <Trash2 className="h-4 w-4" />
+                      </button>}
+                    </>
+                  )}
+                </div>
               </div>
             ))
           )}
         </div>
+        {employeeTransfers && <div className="space-y-2 rounded-xl border border-slate-200 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-semibold">{employeeTransfers.employee.name} · {lang === 'zh' ? '调店记录' : 'História presunov'}</h3>
+            <button type="button" className="rounded border border-slate-200 px-2 py-1 text-slate-600"
+              onClick={() => setEmployeeTransfers(null)}>{lang === 'zh' ? '关闭' : 'Zavrieť'}</button>
+          </div>
+          {employeeTransfers.rows.length ? <ul className="divide-y divide-slate-100 text-sm">
+            {employeeTransfers.rows.map(row => <li key={row.id} className="flex flex-wrap gap-2 py-2">
+              <span>{row.from_store_name || `#${row.from_store_id}`} → {row.to_store_name || `#${row.to_store_id}`}</span>
+              <time dateTime={row.transferred_at} className="text-slate-600">{formatDisplayDateTime(row.transferred_at, lang)}</time>
+              <span className="text-slate-600">{lang === 'zh' ? '操作人' : 'Používateľ'} #{row.actor_id}</span>
+            </li>)}
+          </ul> : <p className="text-sm text-slate-500">{lang === 'zh' ? '暂无调店记录' : 'Žiadne zaznamenané presuny'}</p>}
+        </div>}
       </section>
     </div>
   );

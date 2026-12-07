@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ImsApiError } from '../../utils/imsApi';
 import { X, Store, Loader2, Check, LogOut, ArrowRightLeft } from 'lucide-react';
 import { useIms } from '../../context/ImsContext';
 
@@ -35,8 +36,8 @@ export const StoreSwitchModal: React.FC<StoreSwitchModalProps> = ({ isOpen, onCl
         'success'
       );
       onClose();
-    } catch (err: any) {
-      showToast(err?.message || '切换门店失败', 'error');
+    } catch (error) {
+      showToast(error instanceof ImsApiError ? error.message : t('storeSwitchFailed'), 'error');
     } finally {
       setSwitchingId(null);
     }
@@ -57,7 +58,7 @@ export const StoreSwitchModal: React.FC<StoreSwitchModalProps> = ({ isOpen, onCl
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900">{t('authSwitchModalTitle')}</h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
+            <p className="text-sm text-slate-500 mt-0.5">
               {user.displayName} ({user.username})
             </p>
           </div>
@@ -96,12 +97,12 @@ export const StoreSwitchModal: React.FC<StoreSwitchModalProps> = ({ isOpen, onCl
                     <div className="text-xs font-bold truncate">
                       {s.storeName}
                       {isCurrent && (
-                        <span className="ml-1.5 text-[11px] font-medium text-indigo-600">
+                        <span className="ml-1.5 text-sm font-medium text-indigo-600">
                           · {t('storeCurrentBadge')}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] font-mono-numbers text-slate-500">{s.storeCode}</div>
+                    <div className="text-sm font-mono-numbers text-slate-500">{s.storeCode}</div>
                   </div>
                 </div>
                 {isLoading ? (
@@ -109,7 +110,7 @@ export const StoreSwitchModal: React.FC<StoreSwitchModalProps> = ({ isOpen, onCl
                 ) : isCurrent ? (
                   <Check className="w-4 h-4 text-indigo-600 shrink-0" />
                 ) : (
-                  <span className="text-[11px] font-semibold text-indigo-600 shrink-0">
+                  <span className="text-sm font-semibold text-indigo-600 shrink-0">
                     {t('storeSwitchAction')}
                   </span>
                 )}

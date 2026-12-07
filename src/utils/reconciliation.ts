@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import type { PendingImportLine } from '../modules/receiving/types';
 
 export interface PurchaseItem {
   id: string;
@@ -6,11 +7,12 @@ export interface PurchaseItem {
   name: string; // 品名
   chineseName: string; // 中文
   unitPrice: number; // 单价
+  previousStorePrice?: number | null;
   discountPrice: number; // 优惠价
   barcode: string; // 条码
   expectedQty: number; // 数量
   itemNo: string; // 货号
-  unitPrice2: number; // 单价2
+  unitPrice2?: number; // 成本，仅向授权角色返回
   supplier: string; // 供应商
 
   // 所属进货单
@@ -74,15 +76,20 @@ export function calculateItemStatus(expectedQty: number, receivedQty: number): I
 /**
  * 价格核对逻辑：比对实核单价与基准价 (默认优先按优惠价，若优惠价为0则按单价，也可按单价2核对)
  */
+function comparisonPrice(
+  item: Pick<PurchaseItem, 'unitPrice' | 'discountPrice' | 'unitPrice2'>,
+  basis: 'discountPrice' | 'unitPrice' | 'unitPrice2',
+): number {
+  if (basis === 'unitPrice2' && item.unitPrice2 !== undefined) return item.unitPrice2;
+  if (basis !== 'unitPrice' && item.discountPrice !== 0 && !isNaN(item.discountPrice)) return item.discountPrice;
+  return item.unitPrice;
+}
+
 export function checkPriceDiscrepancy(
   item: Pick<PurchaseItem, 'unitPrice' | 'discountPrice' | 'unitPrice2' | 'actualBilledPrice'>,
   basis: 'discountPrice' | 'unitPrice' | 'unitPrice2' = 'discountPrice'
 ): PriceCheckResult {
-  let benchmark = item[basis];
-  // 如果选用优惠价但优惠价为0或未设置，则退回到单价
-  if (basis === 'discountPrice' && (benchmark === 0 || isNaN(benchmark))) {
-    benchmark = item.unitPrice;
-  }
+  const benchmark = comparisonPrice(item, basis);
 
   const actual = item.actualBilledPrice;
 
@@ -166,10 +173,7 @@ export function calculateOrderMetrics(
     totalDamagedQty += item.damagedQty || 0;
 
     // 预期单价
-    let expectedPrice = item[priceBasis];
-    if (priceBasis === 'discountPrice' && (expectedPrice === 0 || isNaN(expectedPrice))) {
-      expectedPrice = item.unitPrice;
-    }
+    const expectedPrice = comparisonPrice(item, priceBasis);
     totalExpectedAmount += item.expectedQty * expectedPrice;
 
     // 实际实核金额
@@ -223,13 +227,29 @@ export const PURCHASE_IMPORT_HEADERS = [
   '序号', '品名', '中文', '单价', '优惠价', '条码', '数量', '货号', '单价2', '供应商',
 ];
 
+export const POS_IMPORT_HEADERS = PURCHASE_IMPORT_HEADERS.slice(1);
+
 export function assertNotPurchaseAuditReport(header: string): void {
   if (['应收数量', '实收数量', '数量差异'].every(label => header.includes(label))) {
     throw new Error('差异核对报告不能导入。请使用标准 10 列货单或 POS 导出模板。');
   }
 }
 
-export function parseImportText(rawText: string): PurchaseItem[] {
+export function parseImportedUnitPrice(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  let amount = value.trim().replace(/^[€$¥]|[€$¥]$/g, '').replace(/\s/g, '');
+  if (/^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(amount)) amount = amount.replaceAll(',', '');
+  if (/^[+-]?\d{1,3}(\.\d{3})+,\d+$/.test(amount)) amount = amount.replaceAll('.', '');
+  amount = amount.replace(',', '.');
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(amount)) return null;
+  const price = Number(amount);
+  return Number.isFinite(price) ? price : null;
+}
+
+export function parseImportText(rawText: string): PurchaseItem[];
+export function parseImportText(rawText: string, options: { allowMissingUnitPrice: true }): PendingImportLine[];
+export function parseImportText(rawText: string, options?: { allowMissingUnitPrice: true }): PendingImportLine[] {
   if (!rawText.trim()) return [];
 
   const text = rawText.replace(/^\uFEFF/, '').replace(/^\s*\r?\n/, '');
@@ -245,12 +265,21 @@ export function parseImportText(rawText: string): PurchaseItem[] {
     rows = text.split(/\r?\n/).map(line => line.trim().split(/\s{2,}/));
   }
 
-  const result: PurchaseItem[] = [];
+  const result: PendingImportLine[] = [];
+  let withoutSequence = false;
   for (const [idx, row] of rows.entries()) {
     const cols = row.map(value => String(value ?? '').trim());
     while (cols.length && !cols.at(-1)) cols.pop();
     if (cols.length < 2) continue;
 
+    if (idx === 0 && cols[0] === '品名') {
+      if (cols.length !== POS_IMPORT_HEADERS.length || !POS_IMPORT_HEADERS.every((header, i) => cols[i] === header)) {
+        throw new Error('货单表头或列顺序不正确，请使用标准 9 列模板。');
+      }
+      withoutSequence = true;
+      continue;
+    }
+    if (withoutSequence) cols.unshift('');
     if (cols[0] === '序号') assertNotPurchaseAuditReport(cols.join('\t'));
     if (cols[0] === '序号' || (idx === 0 && cols[1] === '品名')) {
       if (cols.length !== PURCHASE_IMPORT_HEADERS.length ||
@@ -267,7 +296,7 @@ export function parseImportText(rawText: string): PurchaseItem[] {
     const seq = parseInt(cols[0], 10) || (result.length + 1);
     const name = cols[1] || `商品-${seq}`;
     const chineseName = cols[2] || '';
-    const unitPrice = cleanNumber(cols[3]);
+    const unitPrice = options?.allowMissingUnitPrice ? parseImportedUnitPrice(cols[3]) : cleanNumber(cols[3]);
     const discountPrice = cleanNumber(cols[4]);
     const barcode = (cols[5] || '').replace(/['"]/g, '').trim();
     const expectedQty = Math.max(0, cleanNumber(cols[6]));
@@ -276,7 +305,7 @@ export function parseImportText(rawText: string): PurchaseItem[] {
     const supplier = (cols[9] || '').trim();
 
     // 默认实核单价等于优惠价(若有效)或单价
-    const defaultActualPrice = discountPrice > 0 ? discountPrice : unitPrice;
+    const defaultActualPrice = discountPrice > 0 ? discountPrice : unitPrice ?? 0;
 
     result.push({
       id: `item-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
@@ -338,7 +367,7 @@ export function exportToCsv(items: PurchaseItem[], batchTitle: string): string {
     const priceDiffText = priceCheck.diff !== 0 ? (priceCheck.diff > 0 ? `+${priceCheck.diff}` : `${priceCheck.diff}`) : '0';
 
     return [
-      item.seq,
+      '',
       `"${(item.name || '').replace(/"/g, '""')}"`,
       `"${(item.chineseName || '').replace(/"/g, '""')}"`,
       item.unitPrice.toFixed(2),
@@ -349,7 +378,7 @@ export function exportToCsv(items: PurchaseItem[], batchTitle: string): string {
       item.damagedQty,
       qtyDiff,
       `"\t${item.itemNo}"`,
-      item.unitPrice2.toFixed(2),
+      item.unitPrice2?.toFixed(2) ?? '',
       item.actualBilledPrice.toFixed(2),
       priceDiffText,
       statusText,
@@ -365,7 +394,7 @@ export function exportToCsv(items: PurchaseItem[], batchTitle: string): string {
 /**
  * 导出核验报告为真正的 Excel .xlsx 格式文件
  */
-export function exportToXlsx(items: PurchaseItem[], batchTitle: string): Blob {
+export function exportToXlsx(items: PurchaseItem[], includeCost = true): Blob {
   const headers = [
     '序号',
     '品名',
@@ -400,7 +429,7 @@ export function exportToXlsx(items: PurchaseItem[], batchTitle: string): Blob {
     const priceDiff = priceCheck.diff !== 0 ? priceCheck.diff : 0;
 
     return [
-      item.seq,
+      undefined,
       item.name || '',
       item.chineseName || '',
       item.unitPrice,
@@ -411,7 +440,7 @@ export function exportToXlsx(items: PurchaseItem[], batchTitle: string): Blob {
       item.damagedQty || 0,
       qtyDiff,
       String(item.itemNo || ''),
-      item.unitPrice2,
+      includeCost ? item.unitPrice2 : undefined,
       item.actualBilledPrice,
       priceDiff,
       statusText,
@@ -459,8 +488,7 @@ export function exportToXlsx(items: PurchaseItem[], batchTitle: string): Blob {
   ];
 
   const wb = XLSX.utils.book_new();
-  const safeSheetName = (batchTitle || '进货验货核对明细').slice(0, 31).replace(/[\\/?*[\]]/g, '_');
-  XLSX.utils.book_append_sheet(wb, ws, safeSheetName);
+  XLSX.utils.book_append_sheet(wb, ws, 'sheet1');
 
   const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   return new Blob([arrayBuffer], {
@@ -473,11 +501,11 @@ export function exportToXlsx(items: PurchaseItem[], batchTitle: string): Blob {
  * 模板与导入规范保持严格一致（标准10列），“数量”一栏填入实收数量（receivedQty）
  * 包含所有商品（含实收为0的行）
  */
-export function exportToPosImportXlsx(items: PurchaseItem[], batchTitle: string): Blob {
+export function exportToPosImportXlsx(items: PurchaseItem[], includeCost = true): Blob {
   const headers = PURCHASE_IMPORT_HEADERS;
 
   const data = items.map(item => [
-    item.seq,
+    '', // Blank text cell for the POS serial-number column
     item.name || '',
     item.chineseName || '',
     item.unitPrice,
@@ -485,24 +513,17 @@ export function exportToPosImportXlsx(items: PurchaseItem[], batchTitle: string)
     String(item.barcode || ''),
     item.receivedQty, // 数量那一栏写实到数量
     String(item.itemNo || ''),
-    item.unitPrice2,
+    includeCost ? item.unitPrice2 : undefined,
     item.supplier || ''
   ]);
 
   const ws = XLSX.utils.aoa_to_sheet([headers, ...data]);
 
-  // Set explicit string type for barcode (col F, index 5) and itemNo (col H, index 7) to prevent truncation
-  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
-  for (let R = 1; R <= range.e.r; ++R) {
-    const barcodeCellRef = XLSX.utils.encode_cell({ r: R, c: 5 });
-    if (ws[barcodeCellRef]) {
-      ws[barcodeCellRef].t = 's';
-      ws[barcodeCellRef].z = '@';
-    }
-    const itemNoCellRef = XLSX.utils.encode_cell({ r: R, c: 7 });
-    if (ws[itemNoCellRef]) {
-      ws[itemNoCellRef].t = 's';
-      ws[itemNoCellRef].z = '@';
+  // These columns contain text, including blank serial-number cells.
+  for (let row = 0; row <= items.length; row++) {
+    for (const column of [0, 5, 7]) {
+      const cell = ws[XLSX.utils.encode_cell({ r: row, c: column })];
+      cell.z = '@';
     }
   }
 
@@ -521,8 +542,7 @@ export function exportToPosImportXlsx(items: PurchaseItem[], batchTitle: string)
   ];
 
   const wb = XLSX.utils.book_new();
-  const safeSheetName = (batchTitle || 'POS导入表').slice(0, 31).replace(/[\\/?*[\]]/g, '_');
-  XLSX.utils.book_append_sheet(wb, ws, safeSheetName);
+  XLSX.utils.book_append_sheet(wb, ws, 'sheet1');
 
   const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   return new Blob([arrayBuffer], {

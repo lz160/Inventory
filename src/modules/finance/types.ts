@@ -14,6 +14,7 @@ export interface FinanceStoreProfile {
 }
 
 export interface EmployeeRecord {
+  is_active?: 0 | 1;
   id: number;
   name: string;
   store_id: number;
@@ -21,6 +22,17 @@ export interface EmployeeRecord {
   phone: string;
   start_date: string;
   note: string;
+}
+
+export interface EmployeeTransfer {
+  id: number;
+  employee_id: number;
+  from_store_id: number;
+  to_store_id: number;
+  from_store_name: string | null;
+  to_store_name: string | null;
+  actor_id: number;
+  transferred_at: string;
 }
 
 export interface ExpenseTypeRecord {

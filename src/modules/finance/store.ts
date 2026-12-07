@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { conflictError } from '../../core/http/envelope';
 import {
   assertIsoDate,
   assertNonNegativeNumber,
@@ -14,6 +15,7 @@ import {
 } from './calculations';
 import type {
   EmployeeRecord,
+  EmployeeTransfer,
   ExpenseRecord,
   ExpenseTypeRecord,
   FinanceCategory,
@@ -40,6 +42,10 @@ export class FinanceStore {
     this.db = new DatabaseSync(resolved);
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.initSchema();
+    const employeeColumns = this.db.prepare('PRAGMA table_info(employees)').all();
+    if (!employeeColumns.some(column => column.name === 'is_active')) {
+      this.db.exec('ALTER TABLE employees ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))');
+    }
     if (seed) {
       this.seedDefaultsIfEmpty();
     }
@@ -73,6 +79,18 @@ export class FinanceStore {
       );
       CREATE INDEX IF NOT EXISTS IX_employees_store ON employees(store_id);
 
+      CREATE TABLE IF NOT EXISTS employee_store_transfers (
+        id INTEGER PRIMARY KEY,
+        employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
+        from_store_id INTEGER NOT NULL,
+        to_store_id INTEGER NOT NULL,
+        actor_id INTEGER NOT NULL,
+        transferred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        CHECK (from_store_id <> to_store_id)
+      );
+      CREATE INDEX IF NOT EXISTS IX_employee_store_transfers_employee
+        ON employee_store_transfers(employee_id, id);
+
       CREATE TABLE IF NOT EXISTS expense_types (
         id   INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE
@@ -104,7 +122,8 @@ export class FinanceStore {
 
       CREATE TABLE IF NOT EXISTS payroll (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+        employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
+        store_id    INTEGER NOT NULL,
         month       TEXT NOT NULL,
         net_wage    REAL NOT NULL DEFAULT 0
       );
@@ -158,7 +177,8 @@ export class FinanceStore {
 
       CREATE TABLE IF NOT EXISTS leave (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+        employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
+        store_id    INTEGER NOT NULL,
         leave_date  TEXT NOT NULL,
         all_day     INTEGER NOT NULL DEFAULT 1,
         start_time  TEXT NOT NULL DEFAULT '',
@@ -196,6 +216,28 @@ export class FinanceStore {
         // Older rows have no reliable link to a store or to the expense that created them.
         this.db.exec('ALTER TABLE tax_payments ADD COLUMN store_id INTEGER NULL');
       }
+      if (!this.db.prepare('PRAGMA table_info(payroll)').all().some(column => column.name === 'store_id')) {
+        this.db.exec('ALTER TABLE payroll ADD COLUMN store_id INTEGER');
+      }
+      if (!this.db.prepare('PRAGMA table_info(leave)').all().some(column => column.name === 'store_id')) {
+        this.db.exec('ALTER TABLE leave ADD COLUMN store_id INTEGER');
+      }
+      this.db.exec(`
+        UPDATE payroll SET store_id = COALESCE(
+          (SELECT MIN(expense.store_id) FROM expense WHERE expense.payroll_id = payroll.id
+            HAVING COUNT(DISTINCT expense.store_id) = 1),
+          (SELECT employees.store_id FROM employees WHERE employees.id = payroll.employee_id)
+        )
+        WHERE store_id IS NULL;
+        UPDATE leave SET store_id = (SELECT employees.store_id FROM employees WHERE employees.id = leave.employee_id)
+        WHERE store_id IS NULL;
+        CREATE INDEX IF NOT EXISTS IX_payroll_store_month ON payroll(store_id, month);
+        CREATE INDEX IF NOT EXISTS IX_leave_store_date ON leave(store_id, leave_date);
+        CREATE TRIGGER IF NOT EXISTS TR_payroll_store_required BEFORE INSERT ON payroll
+          WHEN NEW.store_id IS NULL BEGIN SELECT RAISE(ABORT, 'payroll.store_id is required'); END;
+        CREATE TRIGGER IF NOT EXISTS TR_leave_store_required BEFORE INSERT ON leave
+          WHEN NEW.store_id IS NULL BEGIN SELECT RAISE(ABORT, 'leave.store_id is required'); END;
+      `);
       this.db.exec('CREATE INDEX IF NOT EXISTS IX_tax_payments_store_month ON tax_payments(store_id, period_month)');
       this.db.exec('COMMIT');
     } catch (error) {
@@ -283,15 +325,15 @@ export class FinanceStore {
       const emp2Id = Number(insEmp.run('Marek Kováč', 1, '理货店员', '+421 912 445 667', '2025-01-15', '早班货架补货').lastInsertRowid);
 
       const payId = Number(
-        this.db.prepare(`INSERT INTO payroll (employee_id, month, net_wage) VALUES (?, ?, ?)`).run(emp1Id, monthStr, 1350).lastInsertRowid
+        this.db.prepare('INSERT INTO payroll (employee_id, store_id, month, net_wage) VALUES (?, ?, ?, ?)').run(emp1Id, 1, monthStr, 1350).lastInsertRowid
       );
 
       this.db
         .prepare(
-          `INSERT INTO leave (employee_id, leave_date, all_day, start_time, end_time, leave_type, reason)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO leave (employee_id, store_id, leave_date, all_day, start_time, end_time, leave_type, reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(emp2Id, fmtDay(3), 1, '', '', '年假', '家庭事务休假一天');
+        .run(emp2Id, 1, fmtDay(3), 1, '', '', '年假', '家庭事务休假一天');
 
       const insExp = this.db.prepare(
         `INSERT INTO expense (
@@ -591,13 +633,16 @@ export class FinanceStore {
   createExpense(storeId: number, body: any): ExpenseRecord {
     const invoiceDate = assertIsoDate(body?.invoice_date, '开票日期');
     const expenseTypeId = this.resolveOptionalId(body?.expense_type_id);
+    const payrollId = this.resolveOptionalId(body?.payroll_id);
+    if (payrollId && !this.db.prepare('SELECT 1 FROM payroll WHERE id = ? AND store_id = ?').get(payrollId, storeId)) {
+      throw new Error('工资记录不属于当前门店');
+    }
     let invoiceCompanyId = this.resolveOptionalId(body?.invoice_company_id);
     if (body?.company_name !== undefined) {
       const resolvedId = this.resolveOrCreateInvoiceCompanyByName(body.company_name);
       invoiceCompanyId = resolvedId ?? invoiceCompanyId;
     }
     const insuranceCompanyId = this.resolveOptionalId(body?.insurance_company_id);
-    const payrollId = this.resolveOptionalId(body?.payroll_id);
 
     const invCo = invoiceCompanyId ? this.getInvoiceCompanyById(invoiceCompanyId) : null;
 
@@ -684,6 +729,10 @@ export class FinanceStore {
         ? this.resolveOptionalId(body.insurance_company_id)
         : existing.insurance_company_id;
     const payrollId = body?.payroll_id !== undefined ? this.resolveOptionalId(body.payroll_id) : existing.payroll_id;
+    if (payrollId && payrollId !== existing.payroll_id &&
+      !this.db.prepare('SELECT 1 FROM payroll WHERE id = ? AND store_id = ?').get(payrollId, storeId)) {
+      throw new Error('工资记录不属于当前门店');
+    }
 
     const vatRate =
       body?.vat_rate !== undefined ? normalizeVatRate(body.vat_rate, existing.vat_rate) : existing.vat_rate;
@@ -1046,7 +1095,7 @@ export class FinanceStore {
     const placeholders = storeIds.map(() => '?').join(',');
     return this.db
       .prepare(
-        `SELECT id, name, store_id, position, phone, start_date, note
+        `SELECT id, name, store_id, position, phone, start_date, note, is_active
          FROM employees WHERE store_id IN (${placeholders}) ORDER BY id ASC`
       )
       .all(...storeIds) as unknown as EmployeeRecord[];
@@ -1056,7 +1105,7 @@ export class FinanceStore {
     return (
       (this.db
         .prepare(
-          `SELECT id, name, store_id, position, phone, start_date, note
+          `SELECT id, name, store_id, position, phone, start_date, note, is_active
            FROM employees WHERE id = ? AND store_id = ?`
         )
         .get(id, storeId) as unknown as EmployeeRecord | undefined) ?? null
@@ -1067,11 +1116,17 @@ export class FinanceStore {
     return (
       (this.db
         .prepare(
-          `SELECT id, name, store_id, position, phone, start_date, note
+          `SELECT id, name, store_id, position, phone, start_date, note, is_active
            FROM employees WHERE id = ?`
         )
         .get(id) as unknown as EmployeeRecord | undefined) ?? null
     );
+  }
+
+  setEmployeeActive(id: number, active: boolean, storeId?: number): boolean {
+    const filter = storeId === undefined ? [] : [storeId];
+    return Number(this.db.prepare(`UPDATE employees SET is_active = ? WHERE id = ?${filter.length ? ' AND store_id = ?' : ''}`)
+      .run(active ? 1 : 0, id, ...filter).changes) > 0;
   }
 
   createEmployee(storeId: number, body: any): EmployeeRecord {
@@ -1107,7 +1162,19 @@ export class FinanceStore {
     return this.getEmployeeById(id, storeId);
   }
 
-  updateEmployeeById(id: number, body: any): EmployeeRecord | null {
+  updateEmployeeById(id: number, body: any, actorId: number): EmployeeRecord | null {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const updated = this.writeEmployeeById(id, body, actorId);
+      this.db.exec('COMMIT');
+      return updated;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private writeEmployeeById(id: number, body: any, actorId: number): EmployeeRecord | null {
     const cur = this.getEmployeeByIdAnyStore(id);
     if (!cur) return null;
     const nextStoreId =
@@ -1125,23 +1192,48 @@ export class FinanceStore {
         `UPDATE employees SET store_id = ?, name = ?, position = ?, phone = ?, start_date = ?, note = ? WHERE id = ?`
       )
       .run(nextStoreId, name, position, phone, startDate, note, id);
+    if (nextStoreId !== cur.store_id) {
+      this.db.prepare(`INSERT INTO employee_store_transfers (employee_id, from_store_id, to_store_id, actor_id)
+        VALUES (?, ?, ?, ?)`).run(id, cur.store_id, nextStoreId, actorId);
+      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='attendance_employee_grants' AND type='table'").get()) {
+        this.db.prepare('DELETE FROM attendance_employee_grants WHERE employee_id = ?').run(id);
+      }
+    }
     return this.getEmployeeByIdAnyStore(id);
   }
 
-  deleteEmployee(id: number, storeId: number): boolean {
-    const res = this.db.prepare(`DELETE FROM employees WHERE id = ? AND store_id = ?`).run(id, storeId);
-    return Number(res.changes || 0) > 0;
+  listEmployeeTransfers(id: number): EmployeeTransfer[] {
+    return this.db.prepare(`SELECT t.*, origin.name AS from_store_name, destination.name AS to_store_name
+      FROM employee_store_transfers t
+      LEFT JOIN stores origin ON origin.id = t.from_store_id
+      LEFT JOIN stores destination ON destination.id = t.to_store_id
+      WHERE t.employee_id = ? ORDER BY t.id DESC`).all(id) as unknown as EmployeeTransfer[];
   }
 
   deleteEmployeeById(id: number): boolean {
-    const res = this.db.prepare(`DELETE FROM employees WHERE id = ?`).run(id);
-    return Number(res.changes || 0) > 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const historyTables = new Set(this.db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table'
+        AND name IN ('payroll', 'leave', 'leave_register', 'attendance_checkins', 'attendance_edit_audit', 'employee_store_transfers')`)
+        .all().map(row => String(row.name)));
+      for (const table of historyTables) {
+        if (this.db.prepare(`SELECT 1 FROM ${table} WHERE employee_id = ? LIMIT 1`).get(id)) {
+          throw conflictError('员工已有工资、请假、考勤或调店记录，只能停用');
+        }
+      }
+      const deleted = this.db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+      this.db.exec('COMMIT');
+      return Number(deleted.changes) > 0;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   listLeave(filters: { storeIds: number[]; from?: string; to?: string }): LeaveRecord[] {
     if (filters.storeIds.length === 0) return [];
     const placeholders = filters.storeIds.map(() => '?').join(',');
-    const conds: string[] = [`emp.store_id IN (${placeholders})`];
+    const conds: string[] = [`l.store_id IN (${placeholders})`];
     const params: Array<string | number> = [...filters.storeIds];
 
     if (filters.from) {
@@ -1155,7 +1247,7 @@ export class FinanceStore {
 
     return this.db
       .prepare(
-        `SELECT l.*, emp.name AS employee_name, emp.store_id
+        `SELECT l.*, emp.name AS employee_name
          FROM leave l
          JOIN employees emp ON emp.id = l.employee_id
          WHERE ${conds.join(' AND ')}
@@ -1178,14 +1270,14 @@ export class FinanceStore {
 
     const info = this.db
       .prepare(
-        `INSERT INTO leave (employee_id, leave_date, all_day, start_time, end_time, leave_type, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO leave (employee_id, store_id, leave_date, all_day, start_time, end_time, leave_type, reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(employeeId, leaveDate, allDay, startTime, endTime, leaveType, reason);
+      .run(employeeId, storeId, leaveDate, allDay, startTime, endTime, leaveType, reason);
 
     return this.db
       .prepare(
-        `SELECT l.*, emp.name AS employee_name, emp.store_id
+        `SELECT l.*, emp.name AS employee_name
          FROM leave l JOIN employees emp ON emp.id = l.employee_id WHERE l.id = ?`
       )
       .get(Number(info.lastInsertRowid)) as unknown as LeaveRecord;
@@ -1194,7 +1286,7 @@ export class FinanceStore {
   deleteLeave(id: number, storeId: number): boolean {
     const res = this.db
       .prepare(
-        `DELETE FROM leave WHERE id = ? AND EXISTS (SELECT 1 FROM employees emp WHERE emp.id = leave.employee_id AND emp.store_id = ?)`
+        'DELETE FROM leave WHERE id = ? AND store_id = ?'
       )
       .run(id, storeId);
     return Number(res.changes || 0) > 0;
@@ -1203,7 +1295,7 @@ export class FinanceStore {
   listPayroll(filters: { storeIds: number[]; month?: string; from?: string; to?: string }): PayrollRecord[] {
     if (filters.storeIds.length === 0) return [];
     const placeholders = filters.storeIds.map(() => '?').join(',');
-    const conds: string[] = [`emp.store_id IN (${placeholders})`];
+    const conds: string[] = [`p.store_id IN (${placeholders})`];
     const params: Array<string | number> = [...filters.storeIds];
 
     if (filters.month) {
@@ -1222,8 +1314,8 @@ export class FinanceStore {
 
     return this.db
       .prepare(
-        `SELECT p.*, emp.name AS employee_name, emp.store_id,
-                (SELECT e.id FROM expense e WHERE e.payroll_id = p.id LIMIT 1) AS expense_id
+        `SELECT p.*, emp.name AS employee_name,
+                (SELECT e.id FROM expense e WHERE e.payroll_id = p.id AND e.store_id = p.store_id ORDER BY e.id LIMIT 1) AS expense_id
          FROM payroll p
          JOIN employees emp ON emp.id = p.employee_id
          WHERE ${conds.join(' AND ')}
@@ -1243,8 +1335,8 @@ export class FinanceStore {
     this.db.exec('BEGIN');
     try {
       const info = this.db
-        .prepare(`INSERT INTO payroll (employee_id, month, net_wage) VALUES (?, ?, ?)`)
-        .run(employeeId, month, netWage);
+        .prepare('INSERT INTO payroll (employee_id, store_id, month, net_wage) VALUES (?, ?, ?, ?)')
+        .run(employeeId, storeId, month, netWage);
       const payrollId = Number(info.lastInsertRowid);
 
       if (body?.create_expense && netWage > 0) {
@@ -1271,8 +1363,8 @@ export class FinanceStore {
       this.db.exec('COMMIT');
       return this.db
         .prepare(
-          `SELECT p.*, emp.name AS employee_name, emp.store_id,
-                  (SELECT e.id FROM expense e WHERE e.payroll_id = p.id LIMIT 1) AS expense_id
+          `SELECT p.*, emp.name AS employee_name,
+                  (SELECT e.id FROM expense e WHERE e.payroll_id = p.id AND e.store_id = p.store_id ORDER BY e.id LIMIT 1) AS expense_id
            FROM payroll p JOIN employees emp ON emp.id = p.employee_id WHERE p.id = ?`
         )
         .get(payrollId) as unknown as PayrollRecord;
@@ -1285,7 +1377,7 @@ export class FinanceStore {
   deletePayroll(id: number, storeId: number): boolean {
     const res = this.db
       .prepare(
-        `DELETE FROM payroll WHERE id = ? AND EXISTS (SELECT 1 FROM employees emp WHERE emp.id = payroll.employee_id AND emp.store_id = ?)`
+        'DELETE FROM payroll WHERE id = ? AND store_id = ?'
       )
       .run(id, storeId);
     return Number(res.changes || 0) > 0;
@@ -1475,8 +1567,8 @@ export class FinanceStore {
             }
             empName = empName || emp.name;
             const pInfo = this.db
-              .prepare(`INSERT INTO payroll (employee_id, month, net_wage) VALUES (?, ?, ?)`)
-              .run(employeeId, month, amount);
+              .prepare('INSERT INTO payroll (employee_id, store_id, month, net_wage) VALUES (?, ?, ?, ?)')
+              .run(employeeId, storeId, month, amount);
             payrollId = Number(pInfo.lastInsertRowid);
           }
 

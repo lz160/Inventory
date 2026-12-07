@@ -103,9 +103,22 @@ export class SqliteSandbox {
         CountedQty REAL NULL,
         Variance REAL NULL,
         WarningAt REAL NULL,
-        Notes TEXT NULL
+        Notes TEXT NULL,
+        SyncStatus TEXT NULL,
+        SyncError TEXT NULL,
+        SyncUpdatedAt TEXT NULL,
+        SyncOperationId TEXT NULL,
+        SyncTarget TEXT NULL,
+        SyncWarningAt INTEGER NULL
       );
     `);
+    const stocktakeColumns = new Set(this.db.prepare('PRAGMA table_info(StocktakeLine)').all().map(row => row.name));
+    for (const [column, type] of [
+      ['SyncStatus', 'TEXT'], ['SyncError', 'TEXT'], ['SyncUpdatedAt', 'TEXT'],
+      ['SyncOperationId', 'TEXT'], ['SyncTarget', 'TEXT'], ['SyncWarningAt', 'INTEGER'],
+    ]) {
+      if (!stocktakeColumns.has(column)) this.db.exec(`ALTER TABLE StocktakeLine ADD COLUMN ${column} ${type} NULL`);
+    }
   }
 
   private seedIfEmpty() {

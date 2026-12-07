@@ -1,9 +1,11 @@
+import { ReloadButton } from './ReloadButton';
 import React from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
   Boxes,
   ClipboardCheck,
+  CalendarDays,
   FileCheck2,
   Languages,
   LogOut,
@@ -17,9 +19,10 @@ import {
 } from 'lucide-react';
 import { StoreSummary, useIms } from '../../context/ImsContext';
 
-export type ManagerModuleDomain = 'finance' | 'warehouse';
+export type ManagerModuleDomain = 'finance' | 'warehouse' | 'leave';
 
 export type ModuleSelectionTarget =
+  | { domain: 'leave'; workspace: 'leave' }
   | { domain: 'finance'; workspace: 'finance'; financeView: 'summary' | 'income' | 'expense' }
   | { domain: 'finance'; workspace: 'sales' }
   | { domain: 'warehouse'; workspace: 'receiving'; activeView: 'orders' | 'report' }
@@ -28,17 +31,21 @@ export type ModuleSelectionTarget =
 interface ModuleSelectScreenProps {
   currentStore: StoreSummary;
   onSelect: (target: ModuleSelectionTarget) => void;
+  onOpenAdmin?: () => void;
 }
 
 export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
   currentStore,
   onSelect,
+  onOpenAdmin,
 }) => {
   const { lang, toggleLang, t, user, hasPerm, selectStore, logout } = useIms();
   const zh = lang === 'zh';
 
   if (!user) return null;
 
+  const canLeave = hasPerm('leave');
+  const canAttendance = hasPerm('attendance');
   const canFinance = hasPerm('finance');
   const canSales = hasPerm('sales');
   const hasFinanceDomain = canFinance || canSales;
@@ -59,7 +66,7 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
     {
       key: 'summary',
       label: zh ? '收支总览' : 'Finančný súhrn',
-      detail: zh ? '净现金流、VAT 净额与应付/逾期总览' : 'Čistý cashflow, DPH a záväzky',
+      detail: zh ? '净现金流、VAT 净额与应付/逾期总览' : 'Čistý peňažný tok, DPH a záväzky',
       icon: <PieChart className="w-4 h-4 text-indigo-600 shrink-0" />,
       visible: canFinance,
       target: { domain: 'finance', workspace: 'finance', financeView: 'summary' },
@@ -67,7 +74,7 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
     {
       key: 'income',
       label: zh ? '收入' : 'Príjmy',
-      detail: zh ? '现金、刷卡与对公收款流水及销项 VAT' : 'Hotovosť, karta a verejný príjem',
+      detail: zh ? '登记现金、刷卡、对公收入，查看增值税。' : 'Platby v hotovosti, kartou a na firemný účet',
       icon: <ArrowDownCircle className="w-4 h-4 text-emerald-600 shrink-0" />,
       visible: canFinance,
       target: { domain: 'finance', workspace: 'finance', financeView: 'income' },
@@ -75,7 +82,7 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
     {
       key: 'expense',
       label: zh ? '支出' : 'Výdavky',
-      detail: zh ? '供应商发票、工资、社保与税款支出台账' : 'Faktúry, mzdy, poistenie a dane',
+      detail: zh ? '登记供应商发票、工资、保险和税款。' : 'Faktúry, mzdy, poistenie a dane',
       icon: <ArrowUpCircle className="w-4 h-4 text-rose-600 shrink-0" />,
       visible: canFinance,
       target: { domain: 'finance', workspace: 'finance', financeView: 'expense' },
@@ -101,7 +108,7 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
     {
       key: 'orders',
       label: t('navOrders'),
-      detail: zh ? '进货单导入、逐品核对与快捷扫码验收' : 'Import dodacích listov a kontrola',
+      detail: zh ? '进货单导入、逐品核对与快捷扫码验收' : 'Import dodacích listov a kontrola prijatého tovaru',
       icon: <Boxes className="w-4 h-4 text-indigo-600 shrink-0" />,
       visible: canReceiving,
       target: { domain: 'warehouse', workspace: 'receiving', activeView: 'orders' },
@@ -109,7 +116,7 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
     {
       key: 'report',
       label: t('navReport'),
-      detail: zh ? '数量差异、破损与进价波动多维核验报表' : 'Prehľad rozdielov množstva a cien',
+      detail: zh ? '查看货单的数量差异、破损和价格差异。' : 'Prehľad rozdielov množstva a cien',
       icon: <FileCheck2 className="w-4 h-4 text-indigo-600 shrink-0" />,
       visible: canReceiving,
       target: { domain: 'warehouse', workspace: 'receiving', activeView: 'report' },
@@ -117,7 +124,7 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
     {
       key: 'inventory',
       label: t('navInventory'),
-      detail: zh ? '商品主数据、低库存告警与 Excel 批量导入' : 'Zásoby, limity a hromadný import',
+      detail: zh ? '查库存、看库存不足的商品，或用 Excel 批量导入。' : 'Zásoby, limity a hromadný import',
       icon: <Package className="w-4 h-4 text-indigo-600 shrink-0" />,
       visible: canInventory,
       target: { domain: 'warehouse', workspace: 'inventory' },
@@ -125,7 +132,7 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
     {
       key: 'stocktake',
       label: t('workspaceStocktake'),
-      detail: zh ? '扫码实物盘点录行并实时回写门店库存' : 'Fyzická inventúra a úprava stavu',
+      detail: zh ? '扫码数货，保存后更新门店库存。' : 'Fyzická inventúra a aktualizácia zásob',
       icon: <ClipboardCheck className="w-4 h-4 text-indigo-600 shrink-0" />,
       visible: canStocktake,
       target: { domain: 'warehouse', workspace: 'stocktake' },
@@ -173,6 +180,12 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {onOpenAdmin && (
+              <button type="button" onClick={onOpenAdmin}
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold">
+                {t('adminConsoleTitle')}
+              </button>
+            )}
             <button
               type="button"
               data-testid="module-select-switch-store-btn"
@@ -185,11 +198,13 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
             <button
               type="button"
               onClick={toggleLang}
+              aria-label={t('switchLanguage')}
               className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
               <Languages className="w-3.5 h-3.5 text-indigo-600" />
               <span className="hidden sm:inline">{lang === 'zh' ? '中文' : 'SK'}</span>
             </button>
+            <ReloadButton />
             <button
               type="button"
               data-testid="module-select-logout-btn"
@@ -312,6 +327,26 @@ export const ModuleSelectScreen: React.FC<ModuleSelectScreenProps> = ({
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 <span>{t('moduleWarehouseEnter')}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </section>
+          )}
+          {(canLeave || canAttendance) && (
+            <section data-testid="module-card-leave"
+              className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between gap-6">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                  <CalendarDays className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">{t(canAttendance ? (canLeave ? 'moduleEmployeeTitle' : 'moduleAttendanceTitle') : 'moduleLeaveTitle')}</h3>
+                  <p className="mt-1 text-xs text-slate-500">{canLeave && t('moduleLeaveDesc')}{canAttendance && (canLeave ? ' ' : '') + t('moduleAttendanceDesc')}</p>
+                </div>
+              </div>
+              <button type="button" data-testid="module-enter-leave-btn"
+                onClick={() => onSelect({ domain: 'leave', workspace: 'leave' })}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-xs font-semibold text-white hover:bg-indigo-700 focus-visible:ring-2 focus-visible:ring-indigo-500">
+                {canAttendance ? (zh ? '进入模块' : 'Otvoriť modul') : t('moduleLeaveEnter')}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </section>

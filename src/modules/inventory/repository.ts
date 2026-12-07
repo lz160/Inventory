@@ -89,7 +89,7 @@ function normalizeProductRow(raw: any): G1Product {
   };
 }
 
-function bindMssqlField(request: sql.Request, paramName: string, col: string, value: any) {
+export function bindMssqlField(request: sql.Request, paramName: string, col: string, value: any) {
   if (col === 'Barcode' || col === 'barcode2nd') {
     request.input(paramName, sql.VarChar(13), value ?? '');
   } else if (col === 'Class') {
@@ -103,7 +103,8 @@ function bindMssqlField(request: sql.Request, paramName: string, col: string, va
   } else if (col === 'InstallDate') {
     request.input(paramName, sql.DateTime, value ? new Date(value) : new Date());
   } else if (G1_MONEY_FIELDS.has(col)) {
-    request.input(paramName, sql.Money, Number(value ?? 0));
+    // Decimal rounds to four places before encoding; the Money encoder truncates floating-point noise.
+    request.input(paramName, sql.Decimal(19, 4), Number(value ?? 0));
   } else if (G1_REAL_FIELDS.has(col)) {
     request.input(paramName, sql.Real, value === null || value === undefined ? null : Number(value));
   } else if (G1_SMALLINT_FIELDS.has(col)) {

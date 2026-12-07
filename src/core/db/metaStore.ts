@@ -3,7 +3,6 @@ import path from 'path';
 import crypto from 'crypto';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { MAX_PASSWORD_LENGTH } from '../auth/passwordPolicy';
 import { unauthorizedError } from '../http/envelope';
 import { CATEGORY_DICTIONARY, CategoryDef } from '../../modules/sales/category-rules';
 import {
@@ -97,7 +96,6 @@ export function verifyStorePassword(password: string, storedHash: string): boole
 const scrypt = promisify(crypto.scrypt);
 
 export async function verifyUserPasswordHash(password: string, hash?: string): Promise<boolean> {
-  if (password.length > MAX_PASSWORD_LENGTH) return false;
   const stored = /^scrypt\$([a-f0-9]{32})\$([a-f0-9]{128})$/.exec(hash ?? '');
   const actual = await scrypt(password, stored?.[1] ?? '0'.repeat(32), 64) as Buffer;
   const expected = stored ? Buffer.from(stored[2], 'hex') : Buffer.alloc(64);

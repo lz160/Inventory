@@ -5,12 +5,18 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import express from 'express';
 import sql from 'mssql';
+import * as XLSX from 'xlsx';
 import type { UserRole } from '../../src/core/auth/permissions';
 import { closeHostedPools, getHostedStorePool, isHostedSqlEnabled } from '../../src/core/db/hostedSql';
 import type { IdentityStore } from '../../src/core/db/identityStore';
 import type { StoreRecord, UserSessionInfo } from '../../src/core/db/metaStore';
 import { mountImsRoutes } from '../../src/imsApp';
-import type { ImportedLine, ReceivingLineResult, ReceivingOrder } from '../../src/modules/receiving/types';
+import { serverError } from '../../src/core/http/envelope';
+import { receivingPayloadForRole } from '../../src/modules/receiving/visibility';
+import { commitReceivingArrival, confirmPendingReceivingOrder, recordReceivingStoreFailure, setReceivingOrderDirectImport } from '../../src/modules/receiving/repository';
+import type {
+  ImportedLine, PendingReceivingOrder, ReceivingLineResult, ReceivingOrder, ReceivingPriceQuote,
+} from '../../src/modules/receiving/types';
 
 const testStoreIds = process.env.OP_SQL_TEST_STORE_IDS;
 
@@ -75,7 +81,10 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
         await pool.request().input('orderId', sql.UniqueIdentifier, orderId)
           .input('operationIds', sql.NVarChar(sql.MAX), JSON.stringify(operations))
           .query(`
-            DELETE dbo.ReceivingOrder WHERE Id = @orderId;
+            DELETE dbo.ReceivingPending WHERE Id IN (SELECT CONVERT(uniqueidentifier, value) FROM OPENJSON(@operationIds));
+            DELETE dbo.ReceivingOrder WHERE Id = @orderId OR Id IN (
+              SELECT CONVERT(uniqueidentifier, value) FROM OPENJSON(@operationIds)
+            );
             DELETE dbo.ReceivingOperation WHERE Id IN (SELECT CONVERT(uniqueidentifier, value) FROM OPENJSON(@operationIds));
           `);
       }
@@ -113,7 +122,26 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
   assert.equal(created.status, 201);
   assert.equal(created.data.items[0].barcode, '000100');
   assert.equal(created.data.items[0].unitPrice, 1.23456);
+  assert.equal(created.data.items[0].previousStorePrice, null);
   assert.equal(created.data.items[0].chineseName, '雪糕');
+  assert.equal(Object.hasOwn(created.data.items[0], 'unitPrice2'), false);
+  for (const token of ['director-a', 'manager']) {
+    const orders = (await request<ReceivingOrder[]>('/orders', token)).data;
+    assert.equal(orders[0].items[0].unitPrice2, item.unitPrice2);
+  }
+  for (const [format, column] of [['pos', 'I'], ['audit', 'L']] as const) {
+    for (const path of [`/orders/export/${format}`, `/orders/${created.data.id}/export/${format}`]) {
+      for (const [token, expected] of [['store-a', undefined], ['director-a', item.unitPrice2]] as const) {
+        const response = await fetch(`http://127.0.0.1:${port}/api/receiving${path}`, {
+          headers: { Authorization: `Bearer ${token}`, 'X-Store-Id': String(a) },
+        });
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        const sheet = XLSX.read(await response.arrayBuffer()).Sheets.sheet1;
+        assert.equal(sheet[column + '2']?.v, expected);
+      }
+    }
+  }
   const repeated = await request<ReceivingOrder>('/orders/import', 'store-a', a, 'POST', orderInput);
   assert.equal(repeated.data.id, created.data.id);
   assert.equal(repeated.data.items.length, 1);
@@ -128,6 +156,9 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
 
   const line = created.data.items[0];
   const path = `/lines/${line.id}`;
+  assert.equal((await request(path, 'store-a', a, 'PATCH', {
+    operationId: operationId(), changes: { unitPrice2: 99 }, version: line.version,
+  })).status, 403);
   const scan = { delta: 1, scan: true, operationId: operationId() };
   assert.equal((await request(path, 'store-b', b, 'PATCH', scan)).status, 404);
 
@@ -135,6 +166,7 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
   assert.equal(firstScan.status, 200);
   assert.ok(firstScan.data.item.lastScannedAt);
   assert.equal(firstScan.data.item.receivedQty, 1);
+  assert.equal(Object.hasOwn(firstScan.data.item, 'unitPrice2'), false);
   const retried = await request<ReceivingLineResult>(path, 'store-a', a, 'PATCH', scan);
   assert.equal(retried.data.item.receivedQty, 1);
 
@@ -193,7 +225,7 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
   }
   assert.equal((await request(deletePath, 'director-b', a, 'DELETE', deleteInput)).status, 409);
   assert.equal((await request(deletePath, 'director-b', b, 'DELETE', deleteInput)).status, 200);
-  assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, [replaced.data]);
+  assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, receivingPayloadForRole([replaced.data], false));
   assert.equal((await request(deletePath, 'director-a', a, 'DELETE', deleteInput)).status, 200);
   assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, []);
   const lines = await firstPool.request().input('orderId', sql.UniqueIdentifier, completed.id)
@@ -231,4 +263,148 @@ test('hosted receiving uses per-store SQL and atomically saves imported and scan
   assert.equal(allMissing.status, 200);
   assert.equal(allMissing.data.item.receivedQty, 0);
   assert.deepEqual((await quickScan()).data, allMissing.data);
+
+  const stagedInput = { ...orderInput, operationId: operationId() };
+  const stage = await request<PendingReceivingOrder>('/pending', 'store-a', a, 'POST', stagedInput);
+  assert.equal(stage.status, 201);
+  assert.equal(stage.data.id, stagedInput.operationId);
+  assert.equal(Object.hasOwn(stage.data.items[0], 'unitPrice2'), false);
+  assert.equal((await request<PendingReceivingOrder[]>('/pending', 'director-a')).data[0].items[0].unitPrice2, item.unitPrice2);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending')).data, [stage.data]);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending', 'store-b', b)).data, []);
+  assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, []);
+  assert.deepEqual((await request<PendingReceivingOrder>('/pending', 'store-a', a, 'POST', stagedInput)).data, stage.data);
+  const confirmation = { operationId: operationId(), storePrices: [] };
+  const confirmPath = `/pending/${stage.data.id}/confirm`;
+  assert.equal((await request(confirmPath, 'store-b', b, 'POST', confirmation)).status, 404);
+  assert.equal((await request(confirmPath, 'store-a', a, 'POST', {
+    ...confirmation, storePrices: [{ line: 1, price: 4 }],
+  })).status, 422);
+  const confirmations = await Promise.all([0, 1].map(() => request<ReceivingOrder>(
+    confirmPath, 'store-a', a, 'POST', confirmation
+  )));
+  assert.equal(confirmations[0].status, 200);
+  assert.deepEqual(confirmations[1], confirmations[0]);
+  const confirmed = confirmations[0].data;
+  assert.equal(confirmed.items[0].unitPrice, item.unitPrice);
+  assert.equal(Object.hasOwn(confirmed.items[0], 'unitPrice2'), false);
+  assert.equal((await request<ReceivingOrder[]>('/orders', 'director-a')).data[0].items[0].unitPrice2, item.unitPrice2);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending')).data, []);
+  assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, [confirmed]);
+  assert.equal((await request(confirmPath, 'store-a', a, 'POST', {
+    ...confirmation, operationId: operationId(),
+  })).status, 409);
+
+  const validatedReplacement = {
+    ...replacement, operationId: operationId(), orderId: confirmed.id, version: confirmed.version,
+  };
+  assert.equal((await request('/pending', 'store-a', a, 'POST', validatedReplacement)).status, 403);
+  const pendingReplacement = await request<PendingReceivingOrder>('/pending', 'director-a', a, 'POST', validatedReplacement);
+  assert.equal(pendingReplacement.status, 201);
+  assert.equal(pendingReplacement.data.orderId, confirmed.id);
+  const replacementConfirmation = { operationId: operationId(), storePrices: [] };
+  const replacementConfirmPath = `/pending/${pendingReplacement.data.id}/confirm`;
+  assert.equal((await request(replacementConfirmPath, 'store-a', a, 'POST', replacementConfirmation)).status, 403);
+  const pendingAppend = await request<PendingReceivingOrder>('/pending', 'store-a', a, 'POST', {
+    ...stagedInput, operationId: operationId(), orderId: confirmed.id, mode: 'append',
+  });
+  assert.equal(pendingAppend.status, 201);
+  const appended = await request<ReceivingOrder>(`/pending/${pendingAppend.data.id}/confirm`, 'store-a', a, 'POST', {
+    operationId: operationId(), storePrices: [],
+  });
+  assert.equal(appended.status, 200);
+  assert.deepEqual(appended.data.items.map((entry) => entry.seq), [1, 2]);
+  assert.equal((await request(replacementConfirmPath, 'director-a', a, 'POST', replacementConfirmation)).status, 409);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending')).data, receivingPayloadForRole([pendingReplacement.data], false));
+  const pendingDelete = `/pending/${pendingReplacement.data.id}`;
+  assert.equal((await request(pendingDelete, 'store-a', a, 'DELETE')).status, 403);
+  assert.equal((await request(pendingDelete, 'director-a', a, 'DELETE')).status, 200);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending')).data, []);
+  assert.deepEqual((await request<ReceivingOrder[]>('/orders')).data, [appended.data]);
+
+  const missingPrice = await request<PendingReceivingOrder>('/pending', 'store-a', a, 'POST', {
+    ...stagedInput, operationId: operationId(),
+    items: [
+      { ...item, unitPrice: null, actualBilledPrice: 0 },
+      { ...item, unitPrice: null, discountPrice: 2, actualBilledPrice: 2 },
+      { ...item, unitPrice: 0, actualBilledPrice: 0 },
+    ],
+  });
+  assert.equal(missingPrice.status, 201);
+  assert.deepEqual(missingPrice.data.items.map((entry) => entry.unitPrice), [null, null, 0]);
+  const missingPricePath = `/pending/${missingPrice.data.id}/confirm`;
+  const manual = { operationId: operationId(), storePrices: [] };
+  assert.equal((await request(missingPricePath, 'store-a', a, 'POST', manual)).status, 422);
+  assert.equal((await request(missingPricePath, 'store-a', a, 'POST', {
+    ...manual, manualPrices: [{ line: 0, price: 4.25 }, { line: 1, price: 3 }, { line: 2, price: 6 }],
+  })).status, 422);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending')).data, [missingPrice.data]);
+  const finalized = await request<ReceivingOrder>(missingPricePath, 'store-a', a, 'POST', {
+    ...manual, manualPrices: [{ line: 0, price: 4.25 }, { line: 1, price: 3 }],
+  });
+  assert.equal(finalized.status, 200);
+  assert.deepEqual(finalized.data.items.map((entry) => [entry.unitPrice, entry.actualBilledPrice]),
+    [[4.25, 4.25], [3, 2], [0, 0]]);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending')).data, []);
+
+  const withComparison = await request<PendingReceivingOrder>('/pending', 'store-a', a, 'POST', {
+    ...stagedInput, operationId: operationId(),
+    items: [{ ...item, unitPrice: 3.25 }, { ...item, barcode: '000200' }, item],
+  });
+  assert.equal(withComparison.status, 201);
+  const prices = new Map<string, ReceivingPriceQuote>([
+    ['000100', { barcode: '000100', price: 0, quantity: 0 }],
+    ['000200', { barcode: '000200', price: 4.5, quantity: 20 }],
+  ]);
+  const decisions = {
+    operationId: operationId(), filePrices: [{ line: 0, price: 0 }], storePrices: [{ line: 1, price: 4.5 }],
+  };
+  await assert.rejects(confirmPendingReceivingOrder(firstPool, withComparison.data.id, decisions, false, async () => {
+    return new Map([['000100', { barcode: '000100', price: 0.25, quantity: 0 }], ['000200', prices.get('000200')!]]);
+  }), /门店售价已变动/);
+  assert.deepEqual((await request<PendingReceivingOrder[]>('/pending')).data, [withComparison.data]);
+  const chosen = await confirmPendingReceivingOrder(firstPool, withComparison.data.id, decisions, false, async (barcodes) => {
+    assert.deepEqual([...barcodes].sort(), ['000100', '000200']);
+    return prices;
+  });
+  assert.deepEqual(chosen.items.map(({ unitPrice, previousStorePrice }) => [unitPrice, previousStorePrice]),
+    [[3.25, 0], [4.5, null], [item.unitPrice, null]]);
+  const reloaded = (await request<ReceivingOrder[]>('/orders')).data.find((order) => order.id === chosen.id);
+  assert.equal(reloaded?.items[0].previousStorePrice, 0);
+  const scanned = await request<ReceivingLineResult>(`/lines/${chosen.items[0].id}`, 'store-a', a, 'PATCH', {
+    operationId: operationId(), delta: 1, scan: true,
+  });
+  assert.equal(scanned.data.item.previousStorePrice, 0);
+
+  const retryOrder = await setReceivingOrderDirectImport(firstPool, chosen.id, scanned.data.version, true);
+  const retryLine = retryOrder.items[0];
+  const receipt = { operationId: operationId(), version: retryLine.version, missingQty: 0, newPrice: 3.25 };
+  const target = randomUUID();
+  let writes = 0;
+  let loseResponse = true;
+  const journal = new Map<string, number>();
+  const writeStore = async ({ operationId: storeOperationId, stockDelta }: { operationId: string; stockDelta: number }) => {
+    if (!journal.has(storeOperationId)) {
+      journal.set(storeOperationId, stockDelta);
+      writes++;
+    }
+    if (loseResponse) {
+      loseResponse = false;
+      throw serverError('Store connection dropped after the write');
+    }
+    return { stockChanged: journal.get(storeOperationId)! };
+  };
+  await assert.rejects(commitReceivingArrival(firstPool, retryLine.id, receipt, target, writeStore, async () => {}),
+    /Store connection dropped/);
+  await recordReceivingStoreFailure(firstPool, retryLine.id, receipt, 'Store connection dropped after the write');
+  const pendingWrite = (await request<ReceivingOrder[]>('/orders')).data.find(order => order.id === chosen.id)?.items[0];
+  assert.equal(pendingWrite?.storeReceiptPending?.operationId, receipt.operationId);
+  assert.equal(pendingWrite?.storeFailure?.reason, 'Store connection dropped after the write');
+  const recovered = await commitReceivingArrival(firstPool, retryLine.id, receipt, target, writeStore, async () => {});
+  assert.equal(writes, 1);
+  assert.equal(recovered.item.storeImported, true);
+  assert.equal(recovered.item.storeImportPrice, 3.25);
+  assert.ok(recovered.item.postedStockQty! > 0);
+  assert.equal(recovered.item.storeFailure, undefined);
+  assert.equal(recovered.item.storeReceiptPending, undefined);
 });

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Database, RefreshCw, AlertTriangle } from 'lucide-react';
 import { DbTargetStatus, useIms } from '../../context/ImsContext';
+import { getDbStatusMessage } from '../../i18n/dbStatus';
 
 interface DbConnectionNoticeProps {
   targets: Array<{ name: 'SKLAD' | 'SaleData'; status: DbTargetStatus }>;
@@ -33,20 +34,17 @@ export const DbConnectionNotice: React.FC<DbConnectionNoticeProps> = ({ targets 
                   <span className="font-bold text-slate-800">{name}</span>
                 </div>
                 <p className="text-rose-700 font-medium leading-relaxed">
-                  {status.reason ||
-                    (lang === 'zh'
-                      ? `无法连接到门店 SQL Server (${name})，请联系系统管理员检查门店数据库连接配置。`
-                      : `Nepodarilo sa pripojiť k SQL Serveru (${name}). Kontaktujte správcu systému.`)}
+                  {getDbStatusMessage(lang, status, 'dbStatusUnreachable')}
                 </p>
               </div>
             ))}
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-[11px] text-slate-500 leading-relaxed max-w-md">
+            <p className="text-sm text-slate-500 leading-relaxed max-w-md">
               {lang === 'zh'
-                ? '门店数据库连接参数仅由系统管理员（admin）在后台配置与调试，请联系管理员确认连接后重试。'
-                : 'Nastavenie databázy predajne môže upravovať iba správca (admin). Po oprave pripojenia kliknite na znova otestovať.'}
+                ? '请联系管理员检查连接。'
+                : 'Nastavenia databázy predajne môže upraviť iba správca systému. Po oprave pripojenia spustite test znova.'}
             </p>
             <div className="flex items-center gap-2 flex-wrap">
               <button

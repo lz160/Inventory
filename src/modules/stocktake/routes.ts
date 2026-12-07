@@ -4,6 +4,10 @@ import { StocktakeService } from './service';
 
 export function createStocktakeRouter(service: StocktakeService): Router {
   const router = Router();
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   // 1. POST /api/stocktakes
   router.post(
@@ -48,6 +52,14 @@ export function createStocktakeRouter(service: StocktakeService): Router {
     '/:id/lines',
     asyncHandler(async (req, res) => {
       const line = await service.upsertLine(req.params.id, req.body || {});
+      sendSuccess(res, line);
+    })
+  );
+
+  router.post(
+    '/:id/lines/:lineId/retry',
+    asyncHandler(async (req, res) => {
+      const line = await service.retryLine(req.params.id, req.params.lineId);
       sendSuccess(res, line);
     })
   );

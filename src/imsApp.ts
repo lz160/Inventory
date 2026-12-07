@@ -1,7 +1,6 @@
-import { createSupplierImportRouter } from './modules/supplierImport/routes';
+import { mountReceivingPrices } from './modules/receiving/prices';
 import express, { Express, Request } from 'express';
 import { createCredentialGuard } from './core/auth/credentialGuard';
-import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './core/auth/passwordPolicy';
 import {
   type BrowserSessionOptions,
   clearBrowserSession,
@@ -77,6 +76,8 @@ import {
 import { SalesService } from './modules/sales/service';
 import { createSalesRouter } from './modules/sales/routes';
 import { FinanceStore, getFinanceStore } from './modules/finance/store';
+import { initAttendance, listAssignedEmployees, replaceAssignedEmployees } from './modules/finance/attendance';
+import { createLeaveRegisterRouter } from './modules/finance/leaveRoutes';
 import { createFinanceRouter } from './modules/finance/routes';
 
 export interface MountImsOptions {
@@ -259,14 +260,14 @@ export function createPermissionMiddleware(
   };
 }
 
-export function createAdminOnlyMiddleware(): express.RequestHandler {
+export function createAdminOnlyMiddleware(message = '仅系统管理员有权查看或修改门店数据库连接配置'): express.RequestHandler {
   return (req, _res, next) => {
     const session = (req as any).userSession as UserSessionInfo | undefined;
     if (!session) {
       return next(unauthorizedError('未登录或账户会话已过期，请先登录'));
     }
     if (session.user.role !== 'admin') {
-      return next(forbiddenError('仅系统管理员有权查看或修改门店数据库连接配置'));
+      return next(forbiddenError(message));
     }
     return next();
   };
@@ -303,9 +304,8 @@ function validateUsernameAndPassword(
   if (displayName !== undefined && (!displayName || displayName.length > 60)) {
     throw validationError('姓名 / 昵称不能为空且不超过 60 个字符');
   }
-  if ((options.requirePassword || password) &&
-      (!password || password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH)) {
-    throw validationError(`登录密码长度需为 ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} 位字符`);
+  if (options.requirePassword && !password) {
+    throw validationError('请输入登录密码');
   }
 
   return { username, displayName, password };
@@ -348,6 +348,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
 
   const productMetadata = hostedMode ? new HostedProductMetadataStore() : sqliteMetaStore!;
   const financeStore = options.financeStore || getFinanceStore();
+  initAttendance(financeStore.db);
   const inventoryService = new InventoryService(inventoryRepo, productMetadata);
   const stocktakeService = new StocktakeService(stocktakeRepo);
   const salesService = new SalesService(salesRepo, productMetadata);
@@ -365,7 +366,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
     next();
   };
   app.use(
-    ['/api/g1', '/api/stocktakes', '/api/sales', '/api/finance', '/api/ims', '/api/auth', '/api/stores', '/api/users'],
+    ['/api/g1', '/api/stocktakes', '/api/sales', '/api/finance', '/api/leave-register', '/api/ims', '/api/auth', '/api/stores', '/api/users'],
     attachRequestTiming
   );
 
@@ -468,7 +469,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       if (browser) requireBrowserMutation(req, browserSession);
       const username = String(req.body?.username ?? '').trim().toLowerCase();
       const password = String(req.body?.password ?? '');
-      if (!/^[a-z0-9_.-]{2,32}$/.test(username) || !password || password.length > MAX_PASSWORD_LENGTH) {
+      if (!/^[a-z0-9_.-]{2,32}$/.test(username) || !password) {
         throw validationError('请输入登录账号和密码');
       }
       const verified = await verifyCredential(req, res, username, () => metaStore.authenticateUser(username, password));
@@ -509,7 +510,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
     if (!requiresHourlyPassword(session.user.role)) throw forbiddenError('当前账户无需解锁');
 
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!password || password.length > MAX_PASSWORD_LENGTH) throw validationError('请输入当前登录密码');
+    if (!password) throw validationError('请输入当前登录密码');
     const verifiedHash = await verifyCredential(req, res, session.user.username,
       () => metaStore.verifyUserPasswordForUnlock(session.user.id, password));
     if (!verifiedHash) throw validationError('登录密码不正确');
@@ -526,7 +527,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       const token = String((req as any)._authToken || '');
       const rawStoreId = req.body?.storeId;
 
-      if (session.user.role === 'admin' && rawStoreId !== null) {
+      if (session.user.role === 'admin' && rawStoreId !== null && !hasAnyPermission(session.user, ['leave', 'attendance'])) {
         throw forbiddenError('系统管理员无需选择进入门店，请直接在设置中管理各门店 SQL 连接与账户权限');
       }
 
@@ -600,11 +601,11 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
       const newPassword =
         typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
-      if (!currentPassword || currentPassword.length > MAX_PASSWORD_LENGTH) {
+      if (!currentPassword) {
         throw validationError('请输入当前登录密码');
       }
-      if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
-        throw validationError(`新密码长度需为 ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} 位字符`);
+      if (!newPassword) {
+        throw validationError('请输入新密码');
       }
       if (!(await verifyCredential(req, res, session.user.username, () => metaStore.verifyUserPassword(session.user.id, currentPassword)))) {
         throw validationError('当前登录密码不正确');
@@ -765,6 +766,35 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
     })
   );
 
+  const attendanceAssignmentsPath = '/api/users/:id/attendance-employees';
+  const manageAttendanceAssignments = [
+    requireAuth,
+    createPermissionMiddleware('user_mgmt'),
+  ];
+  app.get(attendanceAssignmentsPath, ...manageAttendanceAssignments, asyncHandler(async (req, res) => {
+    const account = await metaStore.getUserById(Number(req.params.id));
+    if (!account) throw notFoundError('账户不存在');
+    res.set('Cache-Control', 'no-store');
+    sendSuccess(res, { employeeIds: listAssignedEmployees(financeStore.db, account.id) });
+  }));
+  app.put(attendanceAssignmentsPath, ...manageAttendanceAssignments, asyncHandler(async (req, res) => {
+    const account = await metaStore.getUserById(Number(req.params.id));
+    if (!account) throw notFoundError('账户不存在');
+    const ids: unknown = req.body?.employeeIds;
+    if (!Array.isArray(ids) || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+      throw validationError('无效的员工名单');
+    }
+    const employees = [...new Set<number>(ids)].map(id => {
+      const employee = financeStore.getEmployeeByIdAnyStore(id);
+      if (!employee || !canAccessStore(account, employee.store_id)) {
+        throw validationError('仅可授权该账户所辖门店的员工');
+      }
+      return employee;
+    });
+    replaceAssignedEmployees(financeStore.db, account.id, employees);
+    sendSuccess(res, { employeeIds: employees.map(employee => employee.id) });
+  }));
+
   // ===== Admin Employee Directory Routes (user_mgmt permission, store-agnostic) =====
 
   app.get(
@@ -861,7 +891,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
         updated = financeStore.updateEmployeeById(id, {
           ...req.body,
           ...(validatedStoreId !== undefined ? { store_id: validatedStoreId } : {}),
-        });
+        }, ((req as any).userSession as UserSessionInfo).user.id);
       } catch (err: any) {
         throw validationError(err?.message || '更新员工档案失败');
       }
@@ -877,9 +907,25 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
     })
   );
 
+  app.patch(
+    '/api/employees/:id/status',
+    requireAuth,
+    createPermissionMiddleware('user_mgmt'),
+    asyncHandler(async (req, res) => {
+      const id = Number(req.params.id);
+      const active: unknown = req.body?.active;
+      if (!Number.isSafeInteger(id) || id <= 0 || typeof active !== 'boolean') {
+        throw validationError('无效的员工 ID 或档案状态');
+      }
+      if (!financeStore.setEmployeeActive(id, active)) throw notFoundError('员工档案不存在');
+      sendSuccess(res, { active });
+    })
+  );
+
   app.delete(
     '/api/employees/:id',
     requireAuth,
+    createAdminOnlyMiddleware('仅系统管理员可永久删除员工档案'),
     createPermissionMiddleware('user_mgmt'),
     asyncHandler(async (req, res) => {
       const id = Number(req.params.id);
@@ -890,6 +936,19 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
         throw notFoundError('员工档案不存在');
       }
       sendSuccess(res, { deleted: true });
+    })
+  );
+
+  app.get(
+    '/api/employees/:id/transfers',
+    requireAuth,
+    createAdminOnlyMiddleware('仅系统管理员可查看员工调店记录'),
+    createPermissionMiddleware('user_mgmt'),
+    asyncHandler(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) throw validationError('无效的员工 ID');
+      if (!financeStore.getEmployeeByIdAnyStore(id)) throw notFoundError('员工档案不存在');
+      sendSuccess(res, { rows: financeStore.listEmployeeTransfers(id) });
     })
   );
 
@@ -1243,8 +1302,10 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   app.use('/api/sales', requireAuth, createPermissionMiddleware('sales'), requireStoreSelected, createSalesRouter(salesService));
   app.use('/api/finance', requireAuth, createPermissionMiddleware('finance'), requireStoreSelected, createFinanceRouter(financeStore));
 
+  app.use('/api/leave-register', requireAuth, requireStoreSelected, createLeaveRegisterRouter(financeStore, createPermissionMiddleware('leave'), createPermissionMiddleware('attendance'), createPermissionMiddleware('attendance_edit'), createPermissionMiddleware('attendance_backfill')));
+
   const requireReceivingAuth = [requireAuth, createPermissionMiddleware('receiving'), requireStoreSelected];
-  app.use('/api/supplier-import', ...requireReceivingAuth, createSupplierImportRouter(), apiErrorMiddleware);
+  if (hostedMode) mountReceivingPrices(app, requireReceivingAuth);
   if (hostedMode) app.use('/api/receiving', ...requireReceivingAuth, createReceivingRouter(), apiErrorMiddleware);
   else app.use('/api/receiving', (_req, res) => res.status(503).json({
     code: 50000,
@@ -1256,6 +1317,7 @@ export function mountImsRoutes(app: Express, options: MountImsOptions = {}) {
   app.use('/api/stocktakes', apiErrorMiddleware);
   app.use('/api/sales', apiErrorMiddleware);
   app.use('/api/finance', apiErrorMiddleware);
+  app.use('/api/leave-register', apiErrorMiddleware);
   app.use('/api/ims', apiErrorMiddleware);
   app.use('/api/auth', apiErrorMiddleware);
   app.use('/api/stores', apiErrorMiddleware);

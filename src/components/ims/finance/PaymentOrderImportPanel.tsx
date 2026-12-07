@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ImsLang } from '../../../i18n/translations';
+import { paymentOrderTemplateLabel, paymentOrderWarning } from './paymentOrderCopy';
 import { createPortal } from 'react-dom';
 import {
   Upload,
@@ -13,6 +15,7 @@ import {
   ArrowRight,
   ChevronDown,
 } from 'lucide-react';
+import { formatDisplayDate } from '../formatDisplay';
 import { useIms } from '../../../context/ImsContext';
 import { formatEur } from '../../../utils/imsApi';
 import { roundCurrency } from '../../../modules/finance/calculations';
@@ -148,7 +151,7 @@ function createEmptyRow(defaultDate: string): PaymentOrderRowDraft {
   };
 }
 
-function fileToBase64(file: File): Promise<string> {
+function fileToBase64(file: File, lang: ImsLang): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -156,7 +159,7 @@ function fileToBase64(file: File): Promise<string> {
       const commaIdx = result.indexOf(',');
       resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
     };
-    reader.onerror = () => reject(new Error(`读取文件失败: ${file.name}`));
+    reader.onerror = () => reject(new Error(lang === 'zh' ? `读取文件失败: ${file.name}` : `Súbor ${file.name} sa nepodarilo prečítať.`));
     reader.readAsDataURL(file);
   });
 }
@@ -330,7 +333,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
           files.map(async (f) => ({
             fileName: f.name,
             mimeType: f.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : 'image/jpeg'),
-            dataBase64: await fileToBase64(f),
+            dataBase64: await fileToBase64(f, lang),
           }))
         );
 
@@ -385,7 +388,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
             'success'
           );
         } else {
-          const warn = res.results.map((r) => r.warning).filter(Boolean).join('；');
+          const warn = res.results.flatMap((r) => r.warning ? [paymentOrderWarning(r.warning, lang)] : []).join(zh ? '；' : ' ');
           showToast(warn || (zh ? '未识别出明细，请手动填写下方表格' : 'Žiadne položky'), 'error');
         }
       } catch (err: any) {
@@ -395,7 +398,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
         if (fileInputRef.current) fileInputRef.current.value = '';
       }
     },
-    [apiCall, showToast, todayIso, zh]
+    [apiCall, lang, showToast, todayIso, zh]
   );
 
   const importTsvLines = useCallback(
@@ -771,7 +774,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
               ? '可将多个银行付款单 PDF 直接拖拽到此处（自动区分工资、保险与税务并匹配员工档案）。'
               : 'Pretiahnite sem PDF súbory hromadných príkazov na automatické rozpoznanie.'}
           </span>
-          <span className="font-mono-numbers text-[11px] text-slate-500">
+          <span className="font-mono-numbers text-sm text-slate-500">
             {zh ? '支持格式：PDF (QR príkaz / VUB) · JPG / PNG' : 'PDF · JPG · PNG'}
           </span>
         </div>
@@ -782,7 +785,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
             <div className="flex items-center justify-between text-xs text-slate-700">
               <span className="font-semibold">
                 {zh
-                  ? '直接粘贴 Excel / WPS 复制的制表符 (TSV) 区域（支持：收款人+金额 或 分类+收款人+金额+日期+月份+VS+备注）'
+                  ? '从 Excel 或 WPS 复制表格，再粘贴到这里。可以只填收款人和金额，也可填写分类、日期、月份、付款编号（VS）和备注。'
                   : 'Vložte riadky z Excelu (oddelené tabulátorom)'}
               </span>
               <button
@@ -797,7 +800,9 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
               rows={4}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder={'工资\t张小玲\t1350.00\t2026-11-06\t2026-10\t\n保险\tSociálna poisťovňa\t1445.22\t2026-11-06\t2026-10'}
+              placeholder={(zh
+                    ? '工资\t张小玲\t1350.00\t2026-11-06\t2026-10\t\n保险\tSociálna poisťovňa\t1445.22\t2026-11-06\t2026-10'
+                    : 'Mzda\tJana Nováková\t1350.00\t2026-11-06\t2026-10\t\nPoistenie\tSociálna poisťovňa\t1445.22\t2026-11-06\t2026-10')}
               className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs font-mono-numbers focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <div className="flex justify-end gap-2">
@@ -831,10 +836,10 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
                 <div key={`${f.fileName}-${idx}`} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <span className="font-semibold text-slate-900">{f.fileName}</span>
-                    <span className="text-slate-500">{f.templateLabel}</span>
+                    <span className="text-slate-500">{paymentOrderTemplateLabel(f.template, f.templateLabel, lang)}</span>
                     {f.dueDate && (
                       <span className="font-mono-numbers text-slate-700">
-                        {zh ? '到期/付款日:' : 'Splatnosť:'} {f.dueDate}
+                        {zh ? '到期/付款日:' : 'Splatnosť:'} {formatDisplayDate(f.dueDate, lang)}
                       </span>
                     )}
                     {f.payerIban && (
@@ -865,7 +870,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
                           : `Na doklade ${formatEur(f.declaredTotal)}`}
                       </span>
                     )}
-                    {f.warning && <span className="text-amber-700 font-sans">{f.warning}</span>}
+                    {f.warning && <span className="text-amber-700 font-sans">{paymentOrderWarning(f.warning, lang)}</span>}
                   </div>
                 </div>
               );
@@ -892,7 +897,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
               onClick={onGoToLedger}
               className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:text-emerald-950 underline underline-offset-2"
             >
-              <span>{zh ? '前往支出明细台账' : 'Prejsť do knihy výdavkov'}</span>
+              <span>{zh ? '查看支出记录' : 'Prejsť do knihy výdavkov'}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1059,7 +1064,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
                   <td className="border-b border-r border-slate-200 px-2 py-1 text-center">
                     <input
                       type="checkbox"
-                      aria-label={`选择第 ${rowIdx + 1} 行`}
+                      aria-label={zh ? `选择第 ${rowIdx + 1} 行` : `Vybrať riadok ${rowIdx + 1}`}
                       checked={row.selected}
                       onChange={(e) => updateRow(row.tempId, { selected: e.target.checked })}
                       className="w-3.5 h-3.5 rounded border-slate-400 text-indigo-600"
@@ -1240,7 +1245,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
                           return next.length > 0 ? next : [createEmptyRow(todayIso)];
                         })
                       }
-                      aria-label={`删除第 ${rowIdx + 1} 行`}
+                      aria-label={zh ? `删除第 ${rowIdx + 1} 行` : `Vymazať riadok ${rowIdx + 1}`}
                       className="p-1 text-slate-400 hover:text-rose-600"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1261,7 +1266,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
                 </td>
                 <td colSpan={8} className="px-3 py-2 text-slate-500 font-normal">
                   {zh
-                    ? '提示：在「收款人 / 机构」输入员工、保险公司或税种将自动识别分类；点击「核对无误，一键录入」同步写入台账'
+                    ? '输入员工、保险公司或税种后，系统会自动填写分类。检查每笔付款后，点击「核对无误，一键录入」保存。'
                     : 'Pri zadaní mena zamestnanca, poisťovne alebo dane sa kategória rozpozná automaticky'}
                 </td>
               </tr>
@@ -1309,7 +1314,7 @@ export const PaymentOrderImportPanel: React.FC<PaymentOrderImportPanelProps> = (
                   }`}
                 >
                   <span className="font-medium text-slate-900 truncate">{opt.value}</span>
-                  <span className={`text-[11px] font-semibold shrink-0 ${srcColor}`}>
+                  <span className={`text-sm font-semibold shrink-0 ${srcColor}`}>
                     {opt.sourceLabel}
                   </span>
                 </button>

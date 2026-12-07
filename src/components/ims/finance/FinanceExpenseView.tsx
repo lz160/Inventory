@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { PaymentOrderImportPanel } from './PaymentOrderImportPanel';
 import { FinanceDatabaseView } from './FinanceDatabaseView';
+import { formatDisplayDate } from '../formatDisplay';
 import { useIms } from '../../../context/ImsContext';
 import { formatEur } from '../../../utils/imsApi';
 import {
@@ -318,7 +319,7 @@ export const FinanceExpenseView: React.FC = () => {
       showToast(zh ? '已标记为已付款' : 'Označené ako uhradené', 'success');
       await loadExpensesAndDicts();
     } catch (err: any) {
-      showToast(err?.message || '操作失败', 'error');
+      showToast(err?.message || (zh ? '操作失败' : 'Záznam sa nepodarilo označiť ako uhradený'), 'error');
     }
   };
 
@@ -329,7 +330,7 @@ export const FinanceExpenseView: React.FC = () => {
       showToast(zh ? '支出记录已删除' : 'Záznam odstránený', 'success');
       await loadExpensesAndDicts();
     } catch (err: any) {
-      showToast(err?.message || '删除失败', 'error');
+      showToast(err?.message || (zh ? '删除失败' : 'Výdavok sa nepodarilo odstrániť'), 'error');
     }
   };
 
@@ -363,7 +364,7 @@ export const FinanceExpenseView: React.FC = () => {
           }`}
         >
           <Receipt className="w-3.5 h-3.5" />
-          <span>{zh ? '支出明细台账' : 'Kniha výdavkov'}</span>
+          <span>{zh ? '支出记录' : 'Kniha výdavkov'}</span>
         </button>
         <button
           type="button"
@@ -374,7 +375,7 @@ export const FinanceExpenseView: React.FC = () => {
           }`}
         >
           <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>{zh ? '工资单识别录入' : 'Hromadný príkaz (Excel)'}</span>
+          <span>{zh ? '工资单识别录入' : 'Import výplatných dokladov a hromadných platieb'}</span>
         </button>
         <button
           type="button"
@@ -401,18 +402,18 @@ export const FinanceExpenseView: React.FC = () => {
               >
                 {formatEur(kpis.total)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">
+              <div className="mt-1 text-sm text-slate-500">
                 {expenses.length} {zh ? '笔单据' : 'dokladov'}
               </div>
             </div>
 
             <div className="bg-white rounded-xl border border-slate-200 p-3.5 sm:p-4">
-              <div className="text-xs text-slate-500">{zh ? '未税净额 / 进项 VAT' : 'Základ / Vstupná DPH'}</div>
+              <div className="text-xs text-slate-500">{zh ? '不含税金额 / 支出增值税' : 'Základ / Vstupná DPH'}</div>
               <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 font-mono-numbers">
                 {formatEur(kpis.net)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500 font-mono-numbers">
-                VAT: {formatEur(kpis.vat)}
+              <div className="mt-1 text-sm text-slate-500 font-mono-numbers">
+                {zh ? 'VAT' : 'DPH'}: {formatEur(kpis.vat)}
               </div>
             </div>
 
@@ -421,7 +422,7 @@ export const FinanceExpenseView: React.FC = () => {
               <div className="mt-1 text-lg sm:text-xl font-bold text-emerald-700 font-mono-numbers">
                 {formatEur(kpis.paid)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">{zh ? '已完成核销结算' : 'Zúčtované výdavky'}</div>
+              <div className="mt-1 text-sm text-slate-500">{zh ? '已完成核销结算' : 'Zúčtované výdavky'}</div>
             </div>
 
             <div className="bg-white rounded-xl border border-slate-200 p-3.5 sm:p-4">
@@ -429,7 +430,7 @@ export const FinanceExpenseView: React.FC = () => {
               <div className="mt-1 text-lg sm:text-xl font-bold text-amber-700 font-mono-numbers">
                 {formatEur(kpis.unpaid)}
               </div>
-              <div className="mt-1 text-[11px] text-rose-600 font-mono-numbers">
+              <div className="mt-1 text-sm text-rose-600 font-mono-numbers">
                 {zh ? '其中逾期' : 'Po splatnosti'}: {formatEur(kpis.overdue)}
               </div>
             </div>
@@ -446,14 +447,14 @@ export const FinanceExpenseView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="date"
-                aria-label="开始日期"
+                aria-label={zh ? '开始日期' : 'Dátum od'}
                 value={from}
                 onChange={(e) => setFrom(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono-numbers bg-white text-slate-900"
               />
               <input
                 type="date"
-                aria-label="结束日期"
+                aria-label={zh ? '结束日期' : 'Dátum do'}
                 value={to}
                 onChange={(e) => setTo(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono-numbers bg-white text-slate-900"
@@ -489,7 +490,7 @@ export const FinanceExpenseView: React.FC = () => {
                 </button>
               </div>
               <select
-                aria-label="支出类型筛选"
+                aria-label={zh ? '支出类型筛选' : 'Filtrovať podľa typu výdavku'}
                 value={filterTypeId}
                 onChange={(e) => setFilterTypeId(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-800"
@@ -502,7 +503,7 @@ export const FinanceExpenseView: React.FC = () => {
                 ))}
               </select>
               <select
-                aria-label="付款状态筛选"
+                aria-label={zh ? '付款状态筛选' : 'Filtrovať podľa stavu úhrady'}
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-800"
@@ -561,7 +562,7 @@ export const FinanceExpenseView: React.FC = () => {
             {loading ? (
               <div className="p-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-                <span>{zh ? '正在加载支出台账...' : 'Načítavajú sa výdavky...'}</span>
+                <span>{zh ? '正在读取支出记录…' : 'Načítavajú sa výdavky...'}</span>
               </div>
             ) : errorMsg ? (
               <div className="p-8 text-center space-y-2">
@@ -598,11 +599,11 @@ export const FinanceExpenseView: React.FC = () => {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-600">
+                    <tr className="border-b border-slate-200 bg-slate-50/80 text-sm font-semibold text-slate-600">
                       <th className="py-2.5 px-3 whitespace-nowrap">{zh ? '开票日期' : 'Dátum'}</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">{zh ? '公司名称 / 类型' : 'Firma / Typ'}</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">{zh ? '发票号码' : 'Č. faktúry'}</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '未税净额' : 'Základ'}</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '不含税金额' : 'Základ'}</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? 'VAT' : 'DPH'}</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">{zh ? '含税总额' : 'Spolu'}</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">{zh ? '方式 / 到期' : 'Platba / Splatnosť'}</th>
@@ -617,13 +618,13 @@ export const FinanceExpenseView: React.FC = () => {
                       return (
                         <tr key={row.id} data-testid={`expense-row-${row.id}`} className="hover:bg-slate-50/70">
                           <td className="py-2.5 px-3 font-mono-numbers font-medium text-slate-900 whitespace-nowrap">
-                            {row.invoice_date}
+                            {formatDisplayDate(row.invoice_date, lang)}
                           </td>
                           <td className="py-2.5 px-3">
                             <div className="font-semibold text-slate-900">
                               {counterparty || row.expense_type_name || (zh ? '未分类支出' : 'Nezaradené')}
                             </div>
-                            <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
+                            <div className="text-sm text-slate-500 truncate max-w-[190px]">
                               {counterparty && row.expense_type_name ? row.expense_type_name : ''}
                               {counterparty && row.expense_type_name && row.note ? ' · ' : ''}
                               {row.note || ''}
@@ -643,10 +644,10 @@ export const FinanceExpenseView: React.FC = () => {
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
                             <div className="text-slate-700">{payMethodLabel(row.pay_method)}</div>
-                            <div className="text-[11px] font-mono-numbers text-slate-500">{row.due_date || '-'}</div>
+                            <div className="text-sm font-mono-numbers text-slate-500">{formatDisplayDate(row.due_date || '-', lang)}</div>
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-semibold ${st.cls}`}>
+                            <span className={`inline-block px-2 py-0.5 rounded-md border text-sm font-semibold ${st.cls}`}>
                               {st.text}
                             </span>
                           </td>
@@ -658,7 +659,7 @@ export const FinanceExpenseView: React.FC = () => {
                                   data-testid={`mark-paid-expense-${row.id}`}
                                   onClick={() => handleMarkPaid(row)}
                                   title={zh ? '标记为已付款' : 'Označiť ako uhradené'}
-                                  aria-label={`标记支出 ${row.invoice_no || row.id} 已付`}
+                                  aria-label={zh ? `标记支出 ${row.invoice_no || row.id} 已付` : `Označiť výdavok ${row.invoice_no || row.id} ako uhradený`}
                                   className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -667,7 +668,7 @@ export const FinanceExpenseView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openEditExpense(row)}
-                                aria-label={`编辑支出 ${row.invoice_no || row.id}`}
+                                aria-label={zh ? `编辑支出 ${row.invoice_no || row.id}` : `Upraviť výdavok ${row.invoice_no || row.id}`}
                                 className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
                               >
                                 <PencilLine className="w-3.5 h-3.5" />
@@ -677,14 +678,14 @@ export const FinanceExpenseView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteExpense(row.id)}
-                                    className="px-2 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white"
+                                    className="px-2 py-1 rounded text-sm font-semibold bg-rose-600 text-white"
                                   >
                                     {zh ? '确认' : 'OK'}
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteExpId(null)}
-                                    className="px-2 py-1 rounded text-[11px] border border-slate-200 text-slate-600"
+                                    className="px-2 py-1 rounded text-sm border border-slate-200 text-slate-600"
                                   >
                                     {zh ? '取消' : 'Zrušiť'}
                                   </button>
@@ -693,7 +694,7 @@ export const FinanceExpenseView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteExpId(row.id)}
-                                  aria-label={`删除支出 ${row.invoice_no || row.id}`}
+                                  aria-label={zh ? `删除支出 ${row.invoice_no || row.id}` : `Vymazať výdavok ${row.invoice_no || row.id}`}
                                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -750,7 +751,7 @@ export const FinanceExpenseView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                aria-label="关闭弹窗"
+                aria-label={zh ? '关闭弹窗' : 'Zatvoriť okno'}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
@@ -760,7 +761,7 @@ export const FinanceExpenseView: React.FC = () => {
             <form onSubmit={handleSaveExpense} className="p-5 space-y-4 overflow-y-auto">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '公司名称' : 'Názov firmy'}
                   </span>
                   <input
@@ -780,7 +781,7 @@ export const FinanceExpenseView: React.FC = () => {
                 </label>
 
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '发票号码' : 'Číslo faktúry'}
                   </span>
                   <input
@@ -796,7 +797,7 @@ export const FinanceExpenseView: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '开票日期' : 'Dátum vystavenia'}
                   </span>
                   <input
@@ -810,7 +811,7 @@ export const FinanceExpenseView: React.FC = () => {
                 </label>
 
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '到期日期（默认等于开票日期）' : 'Dátum splatnosti'}
                   </span>
                   <input
@@ -831,8 +832,8 @@ export const FinanceExpenseView: React.FC = () => {
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? 'VAT 税率 %' : 'DPH %'}
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
+                    {zh ? '增值税税率 (%)' : 'DPH %'}
                   </span>
                   <input
                     type="number"
@@ -845,8 +846,8 @@ export const FinanceExpenseView: React.FC = () => {
                   />
                 </label>
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? '未税净额' : 'Základ EUR'}
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
+                    {zh ? '不含税金额' : 'Základ EUR'}
                   </span>
                   <input
                     type="number"
@@ -859,8 +860,8 @@ export const FinanceExpenseView: React.FC = () => {
                   />
                 </label>
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {zh ? 'VAT 税额（自动计算）' : 'DPH EUR (auto)'}
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
+                    {zh ? '增值税金额（自动计算）' : 'DPH EUR (auto)'}
                   </span>
                   <input
                     type="number"
@@ -881,7 +882,7 @@ export const FinanceExpenseView: React.FC = () => {
                   />
                 </label>
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '含税总额' : 'Spolu s DPH'}
                   </span>
                   <input
@@ -898,7 +899,7 @@ export const FinanceExpenseView: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '付款方式' : 'Spôsob platby'}
                   </span>
                   <select
@@ -915,7 +916,7 @@ export const FinanceExpenseView: React.FC = () => {
                 </label>
 
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '付款状态' : 'Stav úhrady'}
                   </span>
                   <select
@@ -931,7 +932,7 @@ export const FinanceExpenseView: React.FC = () => {
                 </label>
 
                 <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <span className="block text-sm font-semibold text-slate-700 mb-1">
                     {zh ? '支出类型（可选）' : 'Typ výdavku'}
                   </span>
                   <select
@@ -951,7 +952,7 @@ export const FinanceExpenseView: React.FC = () => {
               </div>
 
               <label className="block">
-                <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                <span className="block text-sm font-semibold text-slate-700 mb-1">
                   {zh ? '备注' : 'Poznámka'}
                 </span>
                 <input
